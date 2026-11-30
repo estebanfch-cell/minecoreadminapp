@@ -87,6 +87,10 @@ Deno.serve(async (req)=>{
     if (!checklist) return out(req, { ok: true, checklist: false });
     const id = String(b.id || "");
     if (!/^[0-9a-f-]{36}$/i.test(id)) return out(req, { ok: false, error: "Orden no válida" });
+    // b736 t2176u: esta función es de OV. Un id de transferencia (u otro no-OV) no tiene
+    // sales_order_lines: devolvía checklist vacía (0/0, listo=false) y bloqueaba la entrega.
+    const [so] = await q`select id from app.sales_orders where id=${id}::uuid`;
+    if (!so) return out(req, { ok: true, checklist: false });
     const rows = await q`select l.line_num, coalesce(nullif(l.sku,''), p.sku, '') sku, coalesce(nullif(p.name,''), nullif(l.description,''), '') nombre,
       coalesce(nullif((select v.code_raw from app.product_vendor_codes v where v.product_id=p.id and v.kind='base' order by v.first_seen_at nulls last, v.id limit 1), ''), case when regexp_replace(coalesce(l.description,''), '\\s', '', 'g') ~ '^[0-9]{5,}$' then nullif(trim(l.description),'') else '' end, '') parte,
       l.quantity::float cantidad,
