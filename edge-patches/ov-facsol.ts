@@ -52,7 +52,7 @@ Deno.serve(async (req)=>{
     const [me] = await q`select nombre, rol, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${c.u}) limit 1`;
     if (!me || me.activo === false || me.rol === "cliente" || me.rol === "proveedor") return out(req, { ok: false, error: "Sin permiso" });
     if (b.op !== "mapa") return out(req, { ok: false, error: "Operación no válida" });
-    const filas = await q`select distinct on (w.so_id) w.so_id::text id, w.requested_at at, w.requested_by por,
+    const filas = await q`select distinct on (w.so_id) w.so_id::text id, w.requested_at at, w.requested_by por, coalesce(w.origen,'manual') origen,
       coalesce(nullif(trim(u.perfil->>'nombreCompleto'),''), nullif(trim(u.perfil->>'nombre_completo'),''), nullif(trim(rn.v->>lower(w.requested_by)),''), w.requested_by) nombre
       from app.wa_conta_outbox w
       join app.sales_orders s on s.id=w.so_id
