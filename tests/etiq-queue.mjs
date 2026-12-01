@@ -293,7 +293,9 @@ assert.equal(/ya está impresa|impresa con éxito|impreso físicamente|haya sali
 assert.equal(ui.texto('en_cola'), 'En cola');
 assert.equal(/todavía no se envía|Trabajo en cola/i.test(ui.texto('en_cola')), false);
 assert.equal(ui.texto('ambiguo'), 'Sin confirmar');
-assert.equal(ui.texto('error_envio'), 'Error');
+assert.match(ui.texto('error_envio'), /^Error: la impresora no aceptó/);
+assert.match(ui.texto('entrada_rechazada'), /^Error: el servidor rechazó/);
+assert.match(ui.texto('sin_respuesta'), /^Sin respuesta del servidor/);
 const lie = ui.interpret({ ok: true, text: 'impreso físicamente', job: { status: 'accepted_by_cups' } });
 assert.equal(lie.state, 'servicio_no_publicado');
 assert.equal(lie.sent, false);

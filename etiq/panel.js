@@ -27,6 +27,14 @@
     '.etiq-step input{width:52px;height:36px;text-align:center;border-radius:8px;border:1px solid #2f4258;background:#0b1520;color:#e8eef6;font-size:16px}' +
     '.etiq-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}.etiq-foot .etiq-go{margin-left:auto}';
 
+  /* t2190u: huella corta y estable del contenido de la OV. La clave de impresión llevaba todas las líneas (sku|cant)
+     y con ~12+ líneas superaba los 200 caracteres: el servidor la rechazaba («Error» sin imprimir). */
+  function corto(s) {
+    s = String(s == null ? '' : s);
+    var a = 5381, b = 52711;
+    for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = ((a * 33) ^ c) >>> 0; b = ((b * 31) + c) >>> 0; }
+    return a.toString(36) + b.toString(36) + '.' + s.length;
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -63,10 +71,17 @@
     if (st === 'aceptado_cups') return 'Enviada a impresora';
     if (st === 'sin_permiso') return 'Sin permiso';
     if (st === 'aviso' || st === 'espera') return '';
+    /* t2190u: mensajes claros (antes todo era «Error» a secas) */
+    if (st === 'sin_respuesta') return 'Sin respuesta del servidor. Espera un momento y revisa antes de volver a pulsar: puede que sí se haya enviado.';
+    if (st === 'entrada_rechazada') return 'Error: el servidor rechazó la solicitud. No se imprimió nada.';
+    if (st === 'nada_que_imprimir') return 'Esta orden no tiene productos para etiquetar. No se imprimió nada.';
+    if (st === 'ov_ajena') return 'Error: la orden no existe o está cancelada. No se imprimió nada.';
+    if (st === 'error_envio') return 'Error: la impresora no aceptó el trabajo. Revisa que la DYMO esté encendida y con papel.';
+    if (st === 'servicio_no_publicado') return 'Error: el servicio de impresión no respondió bien. No se imprimió nada.';
     return 'Error';
   }
   function tone(st) {
-    if (st === 'error_envio' || st === 'sin_permiso' || st === 'ov_ajena' || st === 'entrada_rechazada' || st === 'servicio_no_publicado') return 'bad';
+    if (st === 'error_envio' || st === 'sin_permiso' || st === 'ov_ajena' || st === 'entrada_rechazada' || st === 'servicio_no_publicado' || st === 'nada_que_imprimir') return 'bad';
     if (st === 'aviso' || st === 'espera' || st === 'aceptado_cups') return '';
     return 'warn';
   }
@@ -117,11 +132,13 @@
     return n > 0 ? n : 2000;
   }
   function estadoRes(r) {
-    if (!r || typeof r !== 'object') return 'servicio_no_publicado';
+    if (!r || typeof r !== 'object' || r.__timeout || r._transport) return 'sin_respuesta';
     var err = String(r.error || '');
     if (/operaci[oó]n no v[aá]lida/i.test(err)) return 'servicio_no_publicado';
     if (err === 'sin_permiso' || r.code === 'sin_permiso') return 'sin_permiso';
-    if (err === 'entrada_rechazada' || err === 'nada_que_imprimir' || err === 'ov_ajena') return 'entrada_rechazada';
+    if (err === 'nada_que_imprimir' || r.code === 'nada_que_imprimir') return 'nada_que_imprimir';
+    if (err === 'ov_ajena' || r.code === 'ov_ajena') return 'ov_ajena';
+    if (err === 'entrada_rechazada' || r.code === 'entrada_rechazada') return 'entrada_rechazada';
     var d = interpret(r);
     if (d.state === 'aceptado_cups' || d.state === 'error_envio' || d.state === 'ambiguo') return d.state;
     if (r.job && (r.job.status === 'queued' || r.job.status === 'claimed')) return 'en_cola';
@@ -129,13 +146,13 @@
     return d.state || 'servicio_no_publicado';
   }
   function seguir(jobId, pintar) {
-    var n = 0;
+    var n = 0, t0 = Date.now();
     return new Promise(function (resolve) {
       function tick() {
         n += 1;
-        post('etiq_status', { job_id: jobId }).then(function (r) {
+        post('etiq_status', { job_id: jobId }, 15000).then(function (r) {
           var st = estadoRes(r);
-          if (st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' || n >= 15) {
+          if (st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' || n >= 15 || Date.now() - t0 > 45000) {
             resolve(st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' ? st : 'en_cola');
             return;
           }
@@ -209,9 +226,11 @@
     var host = root.document && root.document.getElementById('etiq-toda');
     var cuenta = root.document && root.document.getElementById('etiq-ov-n');
     marcar(host, 'espera', true);
-    post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
+    var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; marcar(host, 'sin_respuesta'); } }, 90000);
+    seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
       return vigilar(r, function (st, vivo) { marcar(host, st, vivo); });
-    }).then(function (st) {
+    })).then(function (st) {
+      clearTimeout(wd);
       busy[key] = 0;
       marcar(host, st);
       if (st === 'aceptado_cups') pedirCuenta(cuenta, { ov_id: id });
@@ -243,11 +262,13 @@
     var cuentaEl = host && host.querySelector('.etiq-count');
     girar(btn, true, 'Imprimir etiqueta remota');
     marcar(stEl, 'espera', true);
-    post('etiq_enqueue', { copies: 1, qty_etiqueta: 1, idempotency_key: claves[id], product_id: id }).then(function (r) {
+    var wd = setTimeout(function () { if (busy[lock]) { busy[lock] = 0; girar(btn, false, 'Imprimir etiqueta remota'); marcar(stEl, 'sin_respuesta'); } }, 90000);
+    seguro(post('etiq_enqueue', { copies: 1, qty_etiqueta: 1, idempotency_key: claves[id], product_id: id }).then(function (r) {
       var err = r && r.error ? String(r.error) : '';
       if (!r || err === 'entrada_rechazada' || err === 'nada_que_imprimir') delete claves[id];
       return vigilar(r, function (st, vivo) { marcar(stEl, st, vivo); });
-    }).then(function (st) {
+    })).then(function (st) {
+      clearTimeout(wd);
       busy[lock] = 0;
       return despues(st, btn, 'Imprimir etiqueta remota', stEl, cuentaEl, { product_id: id });
     });
@@ -258,7 +279,7 @@
     cssTag();
     var n = norm(o);
     CACHE[n.id] = n;
-    var fp = n.lineas.map(function (l) { return l.sku + '|' + l.qty; }).join(',');
+    var fp = corto(n.lineas.map(function (l) { return l.sku + '|' + l.qty; }).join(','));
     var id = n.id;
     if (uuidOk(id)) setTimeout(function () {
       var box = root.document && root.document.querySelector('.etiq-box[data-id="' + id + '"]');
@@ -280,13 +301,23 @@
     var code = String(res.code || '');
     return code === 'ov_ajena' || code === 'sin_permiso' || code === 'entrada_rechazada' || code === 'nada_que_imprimir' || code === 'confirma_reintento' || code === 'confirma_reimpresion' || code === 'no_reintento';
   }
-  function post(op, extra) {
+  /* t2190u: nunca esperar para siempre. Si el servidor no contesta en `ms`, se devuelve {__timeout:true}
+     (la clave de idempotencia evita duplicar si la solicitud sí llegó). */
+  function post(op, extra, ms) {
     if (typeof root.MCpost !== 'function') return Promise.resolve(null);
     var p = { action: 'ventas', op: op };
     try { p.user = root.getUserName ? root.getUserName() : ''; p.pin = root.getPin ? root.getPin() : ''; } catch (e) {}
     if (extra) for (var k in extra) p[k] = extra[k];
-    return Promise.resolve(root.MCpost(p)).catch(function () { return null; });
+    var call;
+    try { call = Promise.resolve(root.MCpost(p)).catch(function () { return null; }); } catch (e2) { return Promise.resolve(null); }
+    return new Promise(function (resolve) {
+      var done = false;
+      var t = setTimeout(function () { if (!done) { done = true; resolve({ ok: false, __timeout: true }); } }, (root.MCEtiq && root.MCEtiq._timeout > 0 ? root.MCEtiq._timeout : 0) || ms || 30000);
+      call.then(function (r) { if (done) return; done = true; clearTimeout(t); resolve(r); });
+    });
   }
+  /* cualquier excepción dentro de la cadena termina en «sin_respuesta», nunca en un giro eterno */
+  function seguro(pr) { return Promise.resolve(pr).catch(function () { return 'sin_respuesta'; }); }
   function interpret(res) {
     if (!res || typeof res !== 'object') return { state: 'servicio_no_publicado', sent: false, physically_printed: false, job_id: null };
     var err = String(res.error || '');
@@ -342,9 +373,11 @@
     busy[key] = 1;
     girar(btn, true, 'Imprimir etiquetas remotas');
     marcar(box.querySelector('.etiq-st'), 'espera', true);
-    post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
+    var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; girar(btn, false, 'Imprimir etiquetas remotas'); marcar(box.querySelector('.etiq-st'), 'sin_respuesta'); } }, 90000);
+    seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
       return vigilar(r, function (st, vivo) { marcar(box.querySelector('.etiq-st'), st, vivo); });
-    }).then(function (st) {
+    })).then(function (st) {
+      clearTimeout(wd);
       busy[key] = 0;
       return despues(st, btn, 'Imprimir etiquetas remotas', box.querySelector('.etiq-st'), box.querySelector('.etiq-count'), { ov_id: id });
     });
@@ -475,10 +508,10 @@
       if (k >= jobs.length) { marcar(host, 'en_cola'); return; }
       var j = jobs[k++];
       var key = 'tix:' + sel.id + ':' + j.line_id + ':' + j.copies + ':' + j.part + ':' + sel.nonce;
-      post('etiq_enqueue', { ov_id: sel.id, line_id: j.line_id, copies: j.copies, qty_etiqueta: 1, idempotency_key: key }).then(function (r) {
+      seguro(post('etiq_enqueue', { ov_id: sel.id, line_id: j.line_id, copies: j.copies, qty_etiqueta: 1, idempotency_key: key }).then(function (r) {
         return vigilar(r, function (st, vivo) { marcar(host, st, vivo); });
-      }).then(function (st) {
-        if (st === 'sin_permiso' || st === 'entrada_rechazada' || st === 'servicio_no_publicado' || st === 'ov_ajena') { marcar(host, st); return; }
+      })).then(function (st) {
+        if (st === 'sin_permiso' || st === 'entrada_rechazada' || st === 'servicio_no_publicado' || st === 'ov_ajena' || st === 'nada_que_imprimir' || st === 'sin_respuesta') { marcar(host, st); return; }
         sig();
       });
     }
