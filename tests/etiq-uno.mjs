@@ -141,7 +141,7 @@ const malo = cargar(malos, function () { return { ok: false, error: 'entrada_rec
 const btn2 = boton('Imprimir etiqueta remota');
 malo.ui.directo(btn2, id);
 await new Promise((r) => setTimeout(r, 30));
-if (malo.prod.st.textContent !== 'Error') throw new Error('error ' + malo.prod.st.textContent);
+if (!/^Error: el servidor rechaz/.test(malo.prod.st.textContent)) throw new Error('error ' + malo.prod.st.textContent);
 if (malo.prod.count.textContent) throw new Error('contador ficticio');
 if (malos.some((p) => p.op === 'etiq_cuenta')) throw new Error('contó un rechazo');
 
