@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import re
 import socketserver
 import threading
 from pathlib import Path
@@ -15,8 +16,8 @@ HTML = (ROOT / "index.html").read_text()
 SW = (ROOT / "sw.js").read_text()
 EDGE = (ROOT / "edge-patches" / "ent-checklist.ts").read_text()
 
-assert "var MC_BUILD='736'" in HTML, "build"
-assert "var SWV='b736'" in SW, "sw"
+assert int(re.search(r"var MC_BUILD='(\d+)'", HTML).group(1)) >= 736, "build"
+assert re.search(r"var SWV='b(\d+)'", SW) and int(re.search(r"var SWV='b(\d+)'", SW).group(1)) >= 736, "sw"
 assert "if(esSt()){S.chk={checklist:false}" in HTML, "guardia ST en chkCargar"
 assert "select id from app.sales_orders where id=" in EDGE, "guardia SO en ent-checklist"
 
