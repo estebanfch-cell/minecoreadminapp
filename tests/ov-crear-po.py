@@ -30,13 +30,14 @@ assert "accRun(\\'crearPo\\')" in HTML or "accRun('crearPo')" in HTML
 pov = HTML[HTML.find("function accPovOpen("):HTML.find("function renderDetalle()")]
 assert "Crear OC" in pov
 assert "unit_price" not in pov and "unitPrice" not in pov
-assert "SWV='b751'" in SW or "b751" in SW
+assert "SWV='b752'" in SW or "b752" in SW
 
 mc_ea = re.search(r"function MCea\(k\)\{.*\}\n", HTML).group(0)
 mc_can = re.search(r"function MCcan\(k\)\{.*\}\n", HTML).group(0)
 mc_toks = re.search(r"function MCPtoks\(m\)\{.*\}\n", HTML).group(0)
-acc_item = re.search(r"function accItem\(ico,lab,fn,opt\)\{.*?\n  \}", HTML, re.S).group(0)
-assert "vt-acc-lab" in acc_item
+mcacc = re.search(r"window\.MCAcc=\(function\(\)\{.*?\n\}\)\(\);", HTML, re.S).group(0)
+assert "vt-acc-lab" in mcacc
+acc_item = mcacc + "\nfunction accItem(ico,lab,fn,opt){return MCAcc.item(ico,lab,fn,opt);}\n"
 start = HTML.find("var _povVres=[],_povSel=null")
 end = HTML.find("function renderDetalle()")
 assert start > 0 and end > start
