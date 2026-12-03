@@ -30,7 +30,7 @@ assert "accRun(\\'crearPo\\')" in HTML or "accRun('crearPo')" in HTML
 pov = HTML[HTML.find("function accPovOpen("):HTML.find("function renderDetalle()")]
 assert "Crear OC" in pov
 assert "unit_price" not in pov and "unitPrice" not in pov
-assert "SWV='b752'" in SW or "b752" in SW
+assert "SWV='b753'" in SW or "b753" in SW
 
 mc_ea = re.search(r"function MCea\(k\)\{.*\}\n", HTML).group(0)
 mc_can = re.search(r"function MCcan\(k\)\{.*\}\n", HTML).group(0)

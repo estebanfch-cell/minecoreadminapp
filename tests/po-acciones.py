@@ -13,8 +13,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 HTML = (ROOT / "index.html").read_text()
 SW = (ROOT / "sw.js").read_text()
 
-assert re.search(r"var MC_BUILD='(\d+)'", HTML) and int(re.search(r"var MC_BUILD='(\d+)'", HTML).group(1)) >= 752
-assert "SWV='b752'" in SW
+assert re.search(r"var MC_BUILD='(\d+)'", HTML) and int(re.search(r"var MC_BUILD='(\d+)'", HTML).group(1)) >= 753
+assert "SWV='b753'" in SW
 assert "window.MCAcc=" in HTML
 assert "function poAccHtml(" in HTML
 assert "MCAcc.wa(" in HTML
@@ -169,6 +169,17 @@ def run(browser_type, engine, width, do_shot):
 
     page.click("#vt-acc-btn")
     page.wait_for_selector("#vt-acc-panel.open")
+    geo = page.evaluate("""() => {
+      const b=document.getElementById('vt-acc-btn').getBoundingClientRect();
+      const p=document.getElementById('vt-acc-panel').getBoundingClientRect();
+      const vw=document.documentElement.clientWidth, vh=document.documentElement.clientHeight;
+      return {b:{top:b.top,bottom:b.bottom,left:b.left,right:b.right}, p:{top:p.top,bottom:p.bottom,left:p.left,right:p.right,width:p.width}, vw:vw, vh:vh};
+    }""")
+    # Baja desde el botón (está arriba); no es una hoja pegada al fondo.
+    assert geo["p"]["top"] >= geo["b"]["bottom"] - 1, geo
+    assert geo["p"]["top"] <= geo["b"]["bottom"] + 12, geo
+    assert geo["p"]["left"] >= -1 and geo["p"]["right"] <= geo["vw"] + 1, geo
+    assert not (geo["p"]["bottom"] >= geo["vh"] - 4 and geo["p"]["width"] >= geo["vw"] - 8), geo
     labels = page.eval_on_selector_all("#vt-acc-panel .vt-acc-item:not(.vt-acc-sub)", "els => els.map(e => (e.innerText||'').replace(/\\s+/g,' ').trim())")
     # Un solo WhatsApp de primer nivel; Cancelar al final y en danger
     wa = [x for x in labels if "WhatsApp" in x]
