@@ -1,6 +1,12 @@
 // Impresión remota Clientes. No llama a inFlow. No usa la credencial de servicio en el cliente.
 // Permiso explícito ~prep.e.etiq=1. Un administrador sin ese interruptor no imprime.
 const PERM = "~prep.e.etiq=1";
+async function puedeTicketBodegaClaim(sql, actor) {
+  const [u] = await sql`select rol, modulos, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${String(actor || "")}) limit 1`;
+  if (!u || u.activo === false || u.rol === "cliente" || u.rol === "proveedor") return false;
+  const m = Array.isArray(u.modulos) ? u.modulos.map(String) : [];
+  return m.includes("~prep.e.ticket_bodega=1");
+}
 const STALE_MS = 45000;
 const STALE_DUP_MS = 60000; // b765/v477: duplicado de un trabajo terminado más viejo = clic nuevo
 const PREP = /^(inventario|cotizaciones|picking|entrega)\+?$/;
@@ -364,7 +370,12 @@ export async function etiqBridge(b, sql, bridge) {
       const rows = await tx`select id from app.etiq_jobs where status='queued' and coalesce(kind,'label')='label' order by created_at for update skip locked limit 8`;
       for (const row of rows){
         const [j] = await tx`select * from app.etiq_jobs where id=${row.id}`;
-        if (!await puedeEtiq(tx, j.requested_by)) continue;
+        if (!await puedeEtiq(tx, j.requested_by)) {
+          /* b769: un trabajo que solo trae tickets de bodega se entrega si su solicitante tiene ~prep.e.ticket_bodega=1. */
+          const labs = Array.isArray(j.labels) ? j.labels : [];
+          const soloTicket = labs.length > 0 && labs.every((l) => String((l && l.profile) || "").toLowerCase() === "ticket_bodega");
+          if (!soloTicket || !await puedeTicketBodegaClaim(tx, j.requested_by)) continue;
+        }
         const attempt = crypto.randomUUID();
         const [u] = await tx`update app.etiq_jobs set status='claimed', claimed_by=${bridge.id}, attempt_id=${attempt}::uuid, updated_at=now() where id=${j.id} and status='queued' returning *`;
         if (u) return u;

@@ -56,6 +56,7 @@ import { dash, home } from "./dash.ts";
 import { migo } from "./migo.ts"; // t2129u Utilidad real (Migo) ~dash.e.utilidad_real
 import { puedePrepPend, clasificar, planListo } from "./prep.ts"; // b556
 import { etiqUser, etiqBridge, bridgeFromHeader, pairFinish, sha256 } from "./etiq.ts";
+import { ticketBodegaUser, puedeTicketBodega } from "./ticket_bodega.ts"; // b769 ticket de bodega remoto
 import { docUser, docBridge, docPairFinish, docSenderSubmit, MAX_BYTES as DOC_MAX } from "./docprint.ts"; // t1958 A4 remoto
 // b435: número siguiente sin consumir (misma fórmula que app.doc_next, sin update)
 async function peekNum(q, tipo) {
@@ -4831,6 +4832,15 @@ Deno.serve(async (req)=>{
           error: String(e?.code || e?.message || e).slice(0, 200),
           physically_printed: false
         });
+      }
+    }
+    if (String(op || "").startsWith("ticket_bodega_")) {
+      /* b769: ticket de bodega remoto; permiso ~prep.e.ticket_bodega=1 validado dentro. */
+      try {
+        const out = await ticketBodegaUser(String(op), b, sql, actor);
+        return Response.json({ ok: true, ...out });
+      } catch (e) {
+        return Response.json({ ok: false, ticket_bodega: 1, code: (e as any)?.code || (/entrada_rechazada/.test(String((e as any)?.message || e)) ? "entrada_rechazada" : "error"), error: String((e as any)?.message || e).slice(0, 200) });
       }
     }
     if (String(op || "").startsWith("etiq_")) {

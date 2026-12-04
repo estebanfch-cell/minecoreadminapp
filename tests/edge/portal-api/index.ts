@@ -792,6 +792,11 @@ const PERM_FULL = {
     "etiq_pair_begin",
     "etiq_revoke"
   ],
+  ticketBodega: [
+    "ticket_bodega_enqueue",
+    "ticket_bodega_status",
+    "ticket_bodega_cuenta"
+  ],
   hojaDest: [
     "hoja_destino",
     "hoja_destino_enqueue",
@@ -924,6 +929,7 @@ function ventas(b, u) {
   else if (inL("stockW")) p = w("inventario") || w("transfers") && (op === "stk_transfer" || op === "stk_cancel");
   else if (inL("etiq")) p = puedeEtiqPortal(u);
   else if (inL("hojaDest")) p = puedeHojaDestPortal(u);
+  else if (inL("ticketBodega")) p = u.r !== "cliente" && u.r !== "proveedor" && (u.m || []).includes("~prep.e.ticket_bodega=1"); // b769: ticket de bodega remoto (apagado por defecto); ventas-api lo valida otra vez
   else if (inL("docprint") || inL("docprintL")) p = puedeDocPortal(u); // t1958
   else if (inL("prepick")) p = true; // b583: ventas-api exige ~prep.e.prepick=1
   else if (inL("rp")) p = true; // b592: ventas-api exige ~rp.admin / ~rp.conta / ~rp.ver (nómina de Esteban Ferlito)
@@ -1006,6 +1012,24 @@ function ventas(b, u) {
       "printer",
       "destination",
       "labels"
+    ])delete body[k];
+  }
+  if (inL("ticketBodega")) {
+    for (const k of [
+      "url",
+      "cmd",
+      "shell",
+      "cups_queue",
+      "lp",
+      "argv",
+      "printer",
+      "destination",
+      "labels",
+      "foto_png",
+      "qr",
+      "twin_turbo_roll",
+      "roll",
+      "printerName"
     ])delete body[k];
   }
   if (inL("hojaDest")) {

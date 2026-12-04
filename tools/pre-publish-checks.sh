@@ -24,7 +24,11 @@ echo "== b764: clic Clientes llega a etiq_enqueue; etiq_cuenta aceptada =="
 node tests/etiq-click-clientes-b764.mjs
 echo "== b765: clave única por clic; duplicado viejo (>60 s) crea trabajo nuevo =="
 timeout 60 node tests/etiq-clave-clic-b765.mjs
-echo "== b768: hoja v3 intacta; Clientes v5 (inicio 7.5 mm, sin escala 0.83) =="
+echo "== b768: hoja v3 intacta; Clientes v5 (inicio 7.5 mm, sin escala 0.83); puente cups-tt-769 con ticket de bodega =="
 timeout 90 python3 tests/etiq_hoja_v2.py
 timeout 30 python3 tests/etiq_clientes_v3.py
+echo "== b769: ticket de bodega 57x102 en el puente cups-tt-769; hoja y Clientes idénticos a cups-tt-768 =="
+timeout 60 python3 tests/etiq_ticket_bodega_b769.py
+echo "== b769: «Imprimir ticket de bodega» en portal (Chromium 390 y 1280) =="
+timeout 240 python3 tests/ticket_bodega_ui_b769.py
 echo "OK pre-publish-checks"

@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-768"
+BRIDGE_VERSION = "cups-tt-769"
 
 import io
 import json
@@ -689,6 +689,11 @@ def job_ok(job):
                 return False
             if not u_text(fields.get("nombre")):
                 return False
+        elif profile == "ticket_bodega":
+            if abs(width - 102.0) > 0.2 or abs(height - 57.0) > 0.2:
+                return False
+            if not u_text(fields.get("sku")):
+                return False
         else:
             return False
         for key in FORBIDDEN:
@@ -833,6 +838,14 @@ def es_hoja(labels):
 
 def render_job_pdf(labels, hoja_rot="ccw", clientes_rot=180, clientes_dx=0.0, clientes_dy=0.0, clientes_escala=1.0):
     labs = labels or []
+    if es_ticket_bodega(labs):
+        # b769: ticket de bodega por el rollo izquierdo, misma pagina y giro que la hoja.
+        slot = "Left"
+        lab0 = labs[0] if isinstance(labs[0], dict) else {}
+        roll = str(lab0.get("twin_turbo_roll") or "")
+        if roll in ("Left", "Right", "Auto"):
+            slot = roll
+        return render_ticket_bodega_cups(labs, rot=hoja_rot), "PageSize=w167h288", slot, "Minecore-ticket-bodega"
     page, slot, title = cups_pagesize_slot(labs)
     if page == "PageSize=w167h288":
         return render_hoja_cups(labs, rot=hoja_rot), page, slot, title
@@ -1223,6 +1236,314 @@ def render_hoja_cups(labels, logo=None, rot="ccw"):
         rot = "ccw"
     return build_pdf(contents, 167.0, 288.0, logo, rotate_cm=cups_rotation_cm(rot))
 
+
+
+# --- b769: ticket de bodega 57x102 (horizontal 102x57), perfil "ticket_bodega".
+# Misma pagina del PPD w167h288, mismo rollo izquierdo y mismo giro HOJA_ROT que la hoja de destino.
+# Campos = los del generador «Etiqueta bodega» del portal (MCLbl.datos/bodega): nombre, foto, sku,
+# barcode, linea, proveedor (nombre del proveedor), cod_prov (vendor_item_code), cat_contable. ---
+import base64 as _b64
+
+TICKET_LOGO_PNG = _b64.b64decode(
+    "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"
+)
+
+
+def _tb_num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def es_ticket_bodega(labels):
+    labs = labels or []
+    if not labs:
+        return False
+    for lab in labs:
+        if not isinstance(lab, dict) or str(lab.get("profile") or "").lower() != "ticket_bodega":
+            return False
+    return True
+
+
+def _tb_wrap(text, size, bold, max_w, max_lines):
+    t = u_text(text).strip()
+    if not t:
+        return []
+    lines = split_text(t, size, bold, max_w)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+    return lines
+
+
+def _tb_fit(text, bold, max_size, min_size, max_w, max_lines, one_line_first=False):
+    """Si one_line_first: intenta primero una sola linea bajando el tamano hasta ~75 % del maximo."""
+    if one_line_first:
+        size = max_size
+        floor = max(min_size, max_size * 0.75)
+        while size >= floor:
+            if width_mm(u_text(text).strip(), size, bold) <= max_w + 0.05:
+                return size, [u_text(text).strip()]
+            size = round(size - 0.25, 2)
+    size = max_size
+    while size > min_size:
+        lines = _tb_wrap(text, size, bold, max_w, 99)
+        if len(lines) <= max_lines and all(width_mm(l, size, bold) <= max_w + 0.05 for l in lines):
+            return size, lines
+        size = round(size - 0.25, 2)
+    return min_size, _tb_wrap(text, min_size, bold, max_w, max_lines)
+
+
+def _tb_text_box(c, text, x0, y0, x1, y1, bold, max_size, min_size, align="center", max_lines=1):
+    """Texto centrado verticalmente dentro de la caja (mm desde arriba-izquierda)."""
+    if not u_text(text).strip():
+        return
+    size, lines = _tb_fit(text, bold, max_size, min_size, x1 - x0, max_lines, one_line_first=(max_lines > 1 and align == "center"))
+    lh = size * 1.15 / HD_PT
+    total = len(lines) * lh
+    top = y0 + ((y1 - y0) - total) / 2.0
+    for i, l in enumerate(lines):
+        base = top + i * lh + size * 0.80 / HD_PT
+        if align == "center":
+            c.text(l, (x0 + x1) / 2.0, base, size, bold, (0, 0, 0), "center")
+        elif align == "right":
+            c.text(l, x1, base, size, bold, (0, 0, 0), "right")
+        else:
+            c.text(l, x0, base, size, bold, (0, 0, 0))
+
+
+def _tb_rect(c, x0, y0, x1, y1, lw_pt):
+    c.line(x0, y0, x1, y0, (0, 0, 0), lw_pt)
+    c.line(x1, y0, x1, y1, (0, 0, 0), lw_pt)
+    c.line(x1, y1, x0, y1, (0, 0, 0), lw_pt)
+    c.line(x0, y1, x0, y0, (0, 0, 0), lw_pt)
+
+
+def _tb_fill(c, x, y, w, h):
+    c.ops.append(b"0 0 0 rg %.3f %.3f %.3f %.3f re f" % (x * HD_PT, (HD_H - y - h) * HD_PT, w * HD_PT, h * HD_PT))
+
+
+def _tb_code128(c, text, x0, y0, w, h):
+    codes = code128_codes(text)
+    pats = [_PAT[v] for v in codes]
+    mods = 0
+    for p in pats:
+        for ch in p:
+            mods += int(ch)
+    quiet = 10
+    module = w / float(mods + 2 * quiet)
+    x = x0 + quiet * module
+    for p in pats:
+        black = True
+        for ch in p:
+            ww = int(ch) * module
+            if black and ww > 0:
+                _tb_fill(c, x, y0, ww + 0.005, h)
+            x += ww
+            black = not black
+    return module
+
+
+def _tb_qr(c, rows, x0, y0, size):
+    rows = [u_text(r).strip() for r in (rows or []) if u_text(r).strip()]
+    if not rows:
+        return
+    n = len(rows)
+    quiet = 2
+    m = size / float(n + 2 * quiet)
+    for j, r in enumerate(rows):
+        i = 0
+        while i < len(r):
+            if r[i] == "1":
+                k = i
+                while k < len(r) and r[k] == "1":
+                    k += 1
+                _tb_fill(c, x0 + (quiet + i) * m, y0 + (quiet + j) * m, (k - i) * m, m + 0.01)
+                i = k
+            else:
+                i += 1
+
+
+def _tb_png_ok(data):
+    return bool(data) and data[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def _tb_decode_b64(s):
+    s = u_text(s).strip()
+    if not s:
+        return None
+    if "," in s[:64] and s.startswith("data:"):
+        s = s.split(",", 1)[1]
+    try:
+        data = _b64.b64decode(s)
+    except Exception:
+        return None
+    return data if _tb_png_ok(data) else None
+
+
+def draw_ticket_bodega(c, d, images):
+    K = (0, 0, 0)
+    _tb_text_box(c, d.get("nombre"), 2.0, 1.0, 100.0, 8.3, True, 17, 8, "center", 2)
+    top, bot = 8.8, 50.2
+    # foto a la izquierda, en recuadro
+    fx0, fx1 = 2.0, 31.5
+    _tb_rect(c, fx0, top, fx1, bot, 0.8)
+    foto = images.get("foto")
+    if foto:
+        fw, fh = foto[0], foto[1]
+        iw, ih = fx1 - fx0 - 2.0, bot - top - 2.0
+        s = min(iw / float(fw), ih / float(fh))
+        ww, hh = fw * s, fh * s
+        cx, cy = (fx0 + fx1) / 2.0, (top + bot) / 2.0
+        c.ops.append(b"q %.3f 0 0 %.3f %.3f %.3f cm /ImF Do Q" % (
+            ww * HD_PT, hh * HD_PT, (cx - ww / 2.0) * HD_PT, (HD_H - cy - hh / 2.0) * HD_PT))
+    # centro: logo hexagonal, CANTIDAD, recuadro, MCOR, barras, texto
+    cx0, cx1 = 33.5, 69.0
+    ccx = (cx0 + cx1) / 2.0
+    logo = images.get("logo")
+    if logo:
+        lw, lh = logo[0], logo[1]
+        lh_mm = 9.0
+        lw_mm = lh_mm * lw / float(lh)
+        c.ops.append(b"q %.3f 0 0 %.3f %.3f %.3f cm /ImL Do Q" % (
+            lw_mm * HD_PT, lh_mm * HD_PT, (ccx - lw_mm / 2.0) * HD_PT, (HD_H - (top + 0.3) - lh_mm) * HD_PT))
+    _tb_text_box(c, u"CANTIDAD", cx0, top + 9.6, cx1, top + 12.6, False, 8.5, 6)
+    _tb_rect(c, cx0 + 1.5, top + 13.0, cx1 - 1.5, top + 23.5, 0.8)
+    _tb_text_box(c, d.get("sku"), cx0, top + 24.0, cx1, top + 30.6, True, 17, 9)
+    bc = u_text(d.get("barcode")).strip() or u_text(d.get("sku")).strip()
+    if bc:
+        _tb_code128(c, bc, cx0, top + 31.0, cx1 - cx0, 6.8)
+        _tb_text_box(c, bc, cx0, top + 38.0, cx1, bot, False, 7, 5)
+    # derecha arriba: marca (nombre corto, p.ej. GLOINSER) y debajo el codigo del proveedor (p.ej. GG1279675). Nunca la razon social.
+    rx0, rx1 = 71.0, 100.0
+    y = top + 0.3
+    _tb_text_box(c, d.get("marca"), rx0, y, rx1, y + 5.6, True, 12, 7, "center", 2)
+    _tb_text_box(c, d.get("cod_prov"), rx0, y + 5.8, rx1, y + 10.6, False, 12, 7)
+    qr_rows = d.get("qr")
+    if isinstance(qr_rows, (list, tuple)) and qr_rows:
+        qs = 22.0
+        _tb_qr(c, qr_rows, (rx0 + rx1) / 2.0 - qs / 2.0, bot - qs - 0.3, qs)
+    # abajo: como la foto de EFCH: categoria con prefijo a la izquierda, subcategoria (codigo contable) con prefijo a la derecha
+    _tb_text_box(c, d.get("cat_contable"), 2.0, 51.0, 51.0, 56.2, False, 9.5, 6, "left")
+    _tb_text_box(c, d.get("codigo_contable"), 51.0, 51.0, 100.0, 56.2, False, 9.5, 6, "right")
+
+
+def _tb_image_obj(add, png, solid_black=False):
+    w, h, rgb, alpha = png_rgba(png)
+    if solid_black:
+        rgb = rgb_solid_black(rgb)
+    zr = zlib.compress(rgb, 9)
+    za = zlib.compress(alpha, 9)
+    sm = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n" % (w, h, len(za)) + za + b"\nendstream")
+    im = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R /Length %d >>\nstream\n" % (w, h, sm, len(zr)) + zr + b"\nendstream")
+    return im, (w, h)
+
+
+def build_ticket_pdf(contents, images_png, rotate_cm):
+    objects = []
+
+    def add(blob):
+        objects.append(blob)
+        return len(objects)
+    fr = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    fb = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    xo = []
+    for name, png in images_png:
+        if not png:
+            continue
+        try:
+            oid, _dims = _tb_image_obj(add, png, solid_black=(name == "ImL"))
+        except Exception:
+            continue
+        xo.append(b"/%s %d 0 R" % (name.encode("ascii"), oid))
+    xobj = b" /XObject << " + b" ".join(xo) + b" >>" if xo else b""
+    page_ids = []
+    for blob in contents:
+        if rotate_cm:
+            blob = rotate_cm + b"\n" + blob
+        cid = add(b"<< /Length %d >>\nstream\n" % len(blob) + blob + b"\nendstream")
+        page = (b"<< /Type /Page /Parent 0 0 R /MediaBox [0 0 167.00 288.00] /Resources << /Font << /FR %d 0 R /FB %d 0 R >>%s >> /Contents %d 0 R >>"
+                % (fr, fb, xobj, cid))
+        page_ids.append(add(page))
+    pages_id = add(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), b" ".join(b"%d 0 R" % i for i in page_ids)))
+    objects = [o.replace(b"/Parent 0 0 R", b"/Parent %d 0 R" % pages_id, 1) if o.startswith(b"<< /Type /Page ") else o for o in objects]
+    cat = add(b"<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
+    out = [b"%PDF-1.4\n"]
+    pos = len(out[0])
+    for i, o in enumerate(objects, start=1):
+        rec = b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        offsets_placeholder = None
+        out.append(rec)
+    # xref
+    offsets = []
+    pos = len(out[0])
+    for rec in out[1:]:
+        offsets.append(pos)
+        pos += len(rec)
+    out.append(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    for off in offsets:
+        out.append(b"%010d 00000 n \n" % off)
+    out.append(b"trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, cat, pos))
+    return b"".join(out)
+
+
+def render_ticket_bodega_cups(labels, rot="ccw"):
+    logo = TICKET_LOGO_PNG
+    contents = []
+    foto = None
+    for lab in labels or [{}]:
+        fields = (lab or {}).get("fields") or {}
+        if foto is None:
+            foto = _tb_decode_b64(fields.get("foto_png"))
+        images = {"logo": None, "foto": None}
+        try:
+            lw, lh = png_rgba(logo)[:2]
+            images["logo"] = (lw, lh)
+        except Exception:
+            logo = None
+        if foto:
+            try:
+                fw, fh = png_rgba(foto)[:2]
+                images["foto"] = (fw, fh)
+            except Exception:
+                foto = None
+        c = Canvas()
+        draw_ticket_bodega(c, fields, images)
+        contents.append(b"\n".join(c.ops) + b"\nQ")
+    if rot not in ("ccw", "cw"):
+        rot = "ccw"
+    return build_ticket_pdf(contents, [("ImL", logo), ("ImF", foto)], cups_rotation_cm(rot))
 
 
 LAST_LP = {"text": ""}

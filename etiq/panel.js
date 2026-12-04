@@ -90,7 +90,7 @@
     var st = model.state || 'aviso';
     var n = typeof model.enviadas === 'number' ? String(model.enviadas) : '';
     return '<div class="etiq-box" data-ok="1" data-state="' + esc(st) + '" data-ctx="' + esc(model.ctx || '') + '" data-id="' + esc(model.id || '') + '" data-key="' + esc(model.key || '') + '">' +
-      '<div class="etiq-acts"><button type="button" class="chip etiq-remote" onclick="MCEtiq.click(this)">Imprimir etiquetas remotas</button>' +
+      '<div class="etiq-acts"><button type="button" class="chip etiq-remote" onclick="MCEtiq.click(this)">Imprimir tickets de clientes</button>' +
       '<button type="button" class="chip" onclick="MCEtiq.pdf(this)">PDF 19×51 en este equipo</button></div>' +
       '<div class="etiq-count">' + (n === '' ? '' : 'Enviadas a impresora ' + esc(n)) + '</div>' +
       '<div class="etiq-st ' + tone(st) + '">' + esc(texto(st, model)) + '</div></div>';
@@ -135,7 +135,7 @@
   /* b764: motivo real del servidor para mostrarlo (antes «operación no válida» se volvía un texto genérico). */
   var MOTIVO_TXT = {
     op_desconocida: 'el servidor no reconoce esta operación',
-    sin_permiso: 'tu usuario no tiene el permiso de impresión remota',
+    sin_permiso: 'tu usuario no tiene el permiso para imprimir tickets de clientes',
     entrada_rechazada: 'el servidor rechazó los datos de la solicitud',
     ov_ajena: 'la orden no existe o está cancelada',
     nada_que_imprimir: 'la orden no tiene productos para etiquetar'
@@ -204,7 +204,7 @@
       btn.innerHTML = '<span class="etiq-spin"></span> Enviando…';
     } else {
       btn.disabled = false;
-      btn.textContent = btn.getAttribute('data-label') || etiqueta || 'Imprimir etiqueta remota';
+      btn.textContent = btn.getAttribute('data-label') || etiqueta || 'Imprimir ticket de clientes';
     }
   }
   function leerCuenta(r) {
@@ -297,10 +297,10 @@
     var host = hostProd();
     var stEl = host && host.querySelector('.etiq-st');
     var cuentaEl = host && host.querySelector('.etiq-count');
-    girar(btn, true, 'Imprimir etiqueta remota');
+    girar(btn, true, 'Imprimir ticket de clientes');
     marcar(stEl, 'espera', true);
     var fin = false;
-    var wd = setTimeout(function () { if (!fin) { fin = true; busy[lock] = 0; girar(btn, false, 'Imprimir etiqueta remota'); marcar(stEl, 'sin_respuesta'); } }, 60000);
+    var wd = setTimeout(function () { if (!fin) { fin = true; busy[lock] = 0; girar(btn, false, 'Imprimir ticket de clientes'); marcar(stEl, 'sin_respuesta'); } }, 60000);
     seguro(post('etiq_enqueue', { copies: 1, qty_etiqueta: 1, idempotency_key: claves[id], product_id: id }).then(function (r) {
       return vigilar(r, function (st, vivo, motivo) { if (!fin) marcar(stEl, st, vivo, motivo); });
     })).then(function (st) {
@@ -309,7 +309,7 @@
       cerrarIntento(lock, st);
       if (fin) return null;
       fin = true;
-      return despues(st, btn, 'Imprimir etiqueta remota', stEl, cuentaEl, { product_id: id });
+      return despues(st, btn, 'Imprimir ticket de clientes', stEl, cuentaEl, { product_id: id });
     });
   }
   function prod(id) { directo(null, id); }
@@ -452,14 +452,14 @@
     if (!uuidOk(id) || busy[lock]) return;
     busy[lock] = 1;
     var key = claveDeClic(base, lock);
-    girar(btn, true, 'Imprimir etiquetas remotas');
+    girar(btn, true, 'Imprimir tickets de clientes');
     marcar(box.querySelector('.etiq-st'), 'espera', true);
     var fin = false;
     var wd = setTimeout(function () {
       if (fin) return;
       fin = true;
       busy[lock] = 0;
-      girar(botonVivo(btn, '.etiq-remote'), false, 'Imprimir etiquetas remotas');
+      girar(botonVivo(btn, '.etiq-remote'), false, 'Imprimir tickets de clientes');
       marcar(box.querySelector('.etiq-st'), 'sin_respuesta', false);
     }, 60000);
     seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
@@ -475,7 +475,7 @@
       }
       fin = true;
       cerrarIntento(lock, st);
-      return despues(st, botonVivo(btn, '.etiq-remote'), 'Imprimir etiquetas remotas', box.querySelector('.etiq-st'), box.querySelector('.etiq-count'), { ov_id: id });
+      return despues(st, botonVivo(btn, '.etiq-remote'), 'Imprimir tickets de clientes', box.querySelector('.etiq-st'), box.querySelector('.etiq-count'), { ov_id: id });
     });
   }
   function blocked(btn, state) {
