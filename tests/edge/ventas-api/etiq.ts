@@ -2,6 +2,7 @@
 // Permiso explícito ~prep.e.etiq=1. Un administrador sin ese interruptor no imprime.
 const PERM = "~prep.e.etiq=1";
 const STALE_MS = 45000;
+const STALE_DUP_MS = 60000; // b765/v477: duplicado de un trabajo terminado más viejo = clic nuevo
 const PREP = /^(inventario|cotizaciones|picking|entrega)\+?$/;
 const FINE = /^@(picking|entrega|inventario|ventas)=[123]$/;
 export async function sha256(s) {
@@ -220,13 +221,25 @@ async function enqueue(op, b, sql, actor) {
   // Se acepta hasta 4000 y se reduce a un hash estable (misma clave → mismo hash → sigue siendo idempotente).
   if (!key || key.length > 4000) fail("entrada_rechazada");
   if (key.length > 200) key = "h:" + await sha256(key);
-  const [prev] = await sql`select * from app.etiq_jobs where requested_by=${actor} and idempotency_key=${key}`;
-  if (prev) {
-    const beat = prev.claimed_by ? await bridgeBeat(sql, prev.claimed_by) : null;
-    return {
-      ...pack(prev, beat),
-      duplicate: true
-    };
+  /* b765/v477: clave vieja reutilizada por un portal antiguo (panel b764 y anteriores usan
+     «print:<ov>:<huella>», fija por OV). Si el trabajo con esa clave ya terminó (accepted_by_cups /
+     send_error / ambiguous) hace más de 60 s, es un clic nuevo: se usa una clave derivada
+     «<clave>:redo:<id del anterior>» y se crea un trabajo nuevo. Si el derivado también terminó hace
+     >60 s, se encadena. Reintentos de red del mismo clic (segundos) siguen devolviendo el duplicado. */
+  for (let i = 0; i < 50; i++) {
+    const [prev] = await sql`select *, extract(epoch from (now() - greatest(created_at, updated_at))) * 1000 as age_ms from app.etiq_jobs where requested_by=${actor} and idempotency_key=${key}`;
+    if (!prev) break;
+    const terminal = prev.status === "accepted_by_cups" || prev.status === "send_error" || prev.status === "ambiguous";
+    const viejo = Number(prev.age_ms) > STALE_DUP_MS;
+    if (intent !== "print" || !terminal || !viejo) {
+      const beat = prev.claimed_by ? await bridgeBeat(sql, prev.claimed_by) : null;
+      return {
+        ...pack(prev, beat),
+        duplicate: true
+      };
+    }
+    key = key + ":redo:" + String(prev.id);
+    if (key.length > 200) key = "h:" + await sha256(key);
   }
   if (intent === "print") {
     for (const k of [
