@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-764"
+BRIDGE_VERSION = "cups-tt-766"
 
 import io
 import json
@@ -809,50 +809,86 @@ def drawn_lh(size_pt):
 
 
 def draw_hoja(c, d, have_logo):
+    """hoja-v2 (EFCH): logo horizontal centrado arriba, solo; remitente como 2a linea bajo el pie;
+    «Cédula/RUC:» y «Tel.:»; bloques del destinatario repartidos en vertical."""
     m = 1.8
-    y = 1.4
-    logo_w, logo_h = 22.0, 4.1
+    # --- cabecera: logo centrado, solo ---
+    logo_w = 30.0  # v3: EFCH pide el logo centrado y un poco mas grande
+    logo_h = logo_w * (118.0 / 640.0)
+    top_y = 1.4
     if have_logo:
-        logo_h = logo_w * (118.0 / 640.0)
-        c.image(m, y, logo_w, logo_h)
-    rem_x = m + logo_w + 1.6 if have_logo else m
-    rem_w = HD_W - rem_x - m
-    rs, rl, rlh = fit_lines(REMITENTE, False, 5.2, 3.2, rem_w, 6)
-    rem_y = y + max(logo_h, len(rl) * rlh) / 2.0 + rlh * 0.15
-    for i, ln in enumerate(rl):
-        c.text(ln, rem_x, rem_y + i * drawn_lh(rs), rs, False, (50, 58, 68))
-    y = y + max(logo_h, len(rl) * rlh) + 1.1
-    c.line(m, y, HD_W - m, y, (180, 188, 196), 0.2 * HD_PT)
-    y += 1.2
-    c.text(u"DESTINATARIO", m, y + 1.6, 5, True, (90, 98, 108))
-    y += 3.0
-    foot_top = HD_H - 11.2
-    name_h = max(7, min(14, (foot_top - y) * 0.42))
-    ns, nl, nlh = fit_lines(u_text(d.get("nombre")) or u"\u2014", True, 16, 7, HD_W - 2 * m, name_h)
-    for i, ln in enumerate(nl):
-        c.text(ln, m, y + nlh + i * drawn_lh(ns), ns, True, (16, 24, 36))
-    y += len(nl) * nlh + 1.0
+        c.image((HD_W - logo_w) / 2.0, top_y, logo_w, logo_h)
+    head_line = top_y + logo_h + 1.1
+    c.line(m, head_line, HD_W - m, head_line, (180, 188, 196), 0.2 * HD_PT)
+    # --- pie: linea, fila OV/OC/Factura/CAJA, remitente debajo ---
+    fy = HD_H - 12.6
+    rem_size = 5.0
+    rem_base = HD_H - 1.5
+    c.line(m, fy, HD_W - m, fy, (180, 188, 196), 0.2 * HD_PT)
+    rs, rl, rlh = fit_lines(REMITENTE, False, rem_size, 3.2, HD_W - 2 * m, 3)
+    c.text(rl[0] or REMITENTE, HD_W / 2.0, rem_base, rs, False, (50, 58, 68), "center")
+    # --- bloques del destinatario ---
+    blocks = []
+    blocks.append({"kind": "label", "size": 5.0, "lines": [u"DESTINATARIO"], "asc": 1.8, "step": 0.0, "desc": 0.0})
+    ns, nl, nlh = fit_lines(u_text(d.get("nombre")) or u"\u2014", True, 16, 7, HD_W - 2 * m, 16)
+    blocks.append({"kind": "name", "size": ns, "lines": nl, "asc": nlh, "step": drawn_lh(ns), "desc": ns * 0.21 / HD_PT})
     meta = []
     if u_text(d.get("cedula")).strip():
-        meta.append(u"C\u00e9dula / RUC " + u_text(d.get("cedula")).strip())
+        meta.append(u"C\u00e9dula/RUC: " + u_text(d.get("cedula")).strip())
     if u_text(d.get("telefono")).strip():
-        meta.append(u"Tel. " + u_text(d.get("telefono")).strip())
+        meta.append(u"Tel.: " + u_text(d.get("telefono")).strip())
     if meta:
         ms, ml, mlh = fit_lines(u"   \u00b7   ".join(meta), False, 8, 5, HD_W - 2 * m, 6)
-        for i, ln in enumerate(ml):
-            c.text(ln, m, y + mlh + i * drawn_lh(ms), ms, False, (30, 38, 48))
-        y += len(ml) * mlh + 0.7
-    lug_h = max(5, foot_top - y - 0.6)
-    ls, ll, llh = fit_lines(u_text(d.get("lugar")).strip() or u"\u2014", False, 8.5, 5, HD_W - 2 * m, lug_h)
-    for i, ln in enumerate(ll):
-        c.text(ln, m, y + llh + i * drawn_lh(ls), ls, False, (30, 38, 48))
-    fy = HD_H - 9.4
-    c.line(m, fy, HD_W - m, fy, (180, 188, 196), 0.2 * HD_PT)
+        blocks.append({"kind": "meta", "size": ms, "lines": ml, "asc": mlh, "step": drawn_lh(ms), "desc": ms * 0.21 / HD_PT})
+    lug = u_text(d.get("lugar")).strip()
+    if lug and lug not in (u"?", u"-", u"\u2014", u"\u2013"):
+        ls, ll, llh = fit_lines(lug, False, 8.5, 5, HD_W - 2 * m, 11)
+        blocks.append({"kind": "lugar", "size": ls, "lines": ll, "asc": llh, "step": drawn_lh(ls), "desc": ls * 0.21 / HD_PT})
+    for blk in blocks:
+        blk["h"] = blk["asc"] + (len(blk["lines"]) - 1) * blk["step"] + blk["desc"]
+    area_top = head_line
+    area_bot = fy
+    total_h = sum(blk["h"] for blk in blocks)
+    n_gaps = len(blocks) + 1
+    gap = (area_bot - area_top - total_h) / float(n_gaps)
+    if gap < 0.8:
+        gap = 0.8
+    used = total_h + gap * n_gaps
+    y = area_top + (area_bot - area_top - used) / 2.0 + gap
+    for blk in blocks:
+        base = y + blk["asc"]
+        for i, ln in enumerate(blk["lines"]):
+            yy = base + i * blk["step"]
+            if blk["kind"] == "label":
+                c.text(ln, m, yy, blk["size"], True, (90, 98, 108))
+            elif blk["kind"] == "name":
+                c.text(ln, m, yy, blk["size"], True, (16, 24, 36))
+            else:
+                c.text(ln, m, yy, blk["size"], False, (30, 38, 48))
+        y += blk["h"] + gap
     cols = footer_columns(d)
     k = len(cols)
-    col_w = (HD_W - 2 * m) / float(k)
+    # candidato b765-hoja: columnas proporcionales al contenido, con separacion minima de 3 mm entre valores
+    GAP = 3.0
+    avail = HD_W - 2 * m
+    nat = []
+    for title, value in cols:
+        wt = width_mm(title, False, 5)
+        wv = width_mm(value, True, 8.5)
+        nat.append(max(wt, wv))
+    libre = avail - GAP * (k - 1)
+    tot = sum(nat) or 1.0
+    widths = [max(6.0, libre * w / tot) for w in nat]
+    sc = libre / sum(widths)
+    widths = [w * sc for w in widths]
+    xs = []
+    acc = m
+    for i, w in enumerate(widths):
+        xs.append(acc)
+        acc += w + GAP
     for i, (title, value) in enumerate(cols):
-        x = m + i * col_w
+        x = xs[i]
+        col_w = widths[i]
         if i == 0:
             align, tx = None, x
         elif i == k - 1:
@@ -931,23 +967,38 @@ def render_hoja_landscape(labels, logo=None):
     return build_pdf(contents, HD_W * HD_PT, HD_H * HD_PT, logo)
 
 
+# v3: area imprimible del PPD lw450tt para w167h288 (30256): "4.08 4.32 163.68 271.20" (pt, origen abajo-izquierda).
+# Margen grande (16.8 pt = 5.9 mm) en el borde SUPERIOR de la pagina; con HOJA_ROT=ccw ese borde queda a la
+# IZQUIERDA de la hoja horizontal (coincide con la foto de EFCH: borde izquierdo cortado, sobra a la derecha).
+HOJA_PAGE_PT = (167.0, 288.0)
+HOJA_IMAGEABLE_PT = (4.08, 4.32, 163.68, 271.20)
+SAFE_PAD_PT = 2.0  # ~0.7 mm extra de seguridad dentro del area imprimible
+
+
 def cups_rotation_cm(rot):
-    """Matriz que pone el diseno apaisado 102x57 (espacio PDF, y hacia arriba) dentro de
-    la pagina del PPD w167h288 (57x102, vertical en el avance).
+    """Matriz que pone el diseno apaisado 102x57 (espacio PDF, y hacia arriba) dentro del AREA IMPRIMIBLE
+    de la pagina del PPD w167h288 (57x102, vertical en el avance), centrado en esa area.
     ccw: al girar la etiqueta 90 grados en sentido antihorario se lee horizontal.
     cw:  al girarla 90 grados en sentido horario se lee horizontal (180 respecto a ccw)."""
     lw = HD_W * HD_PT
     lh = HD_H * HD_PT
-    pw, ph = 167.0, 288.0
-    s = min(pw / lh, ph / lw)
+    ix0, iy0, ix1, iy1 = HOJA_IMAGEABLE_PT
+    ix0 += SAFE_PAD_PT
+    iy0 += SAFE_PAD_PT
+    ix1 -= SAFE_PAD_PT
+    iy1 -= SAFE_PAD_PT
+    # tras girar 90, el ancho de pagina (x) recibe los 57 mm del diseno y el alto (y) los 102 mm
+    s = min((ix1 - ix0) / lh, (iy1 - iy0) / lw)
+    cx = (ix0 + ix1) / 2.0
+    cy = (iy0 + iy1) / 2.0
     if rot == "cw":
-        # x_p = pw_c - s*y_l ; y_p = s*x_l
-        ex = (pw + s * lh) / 2.0
-        ey = (ph - s * lw) / 2.0
+        # x_p = e - s*y_l ; y_p = f + s*x_l
+        ex = cx + s * lh / 2.0
+        ey = cy - s * lw / 2.0
         return b"q 0 %.5f %.5f 0 %.5f %.5f cm" % (s, -s, ex, ey)
-    # ccw: x_p = s*y_l ; y_p = ph_c - s*x_l
-    ex = (pw - s * lh) / 2.0
-    ey = (ph + s * lw) / 2.0
+    # ccw: x_p = e + s*y_l ; y_p = f - s*x_l
+    ex = cx - s * lh / 2.0
+    ey = cy + s * lw / 2.0
     return b"q 0 %.5f %.5f 0 %.5f %.5f cm" % (-s, s, ex, ey)
 
 
@@ -968,10 +1019,17 @@ LAST_LP = {"text": ""}
 
 
 def _lp_argv(queue, title, size_opt, slot, path):
+    """Clientes: mismo tamaño que la Wireless (Custom 30x51 mm = 85.04x144.57 pt),
+    mas InputSlot=Right. orientation-requested=3 y fitplot=false evitan que CUPS gire
+    o encaje el PDF. No se usa w54h144.1 (30330, 19 mm): recorta el diseño de 30 mm."""
     if size_opt.startswith("media="):
-        # Mismo orden que el puente viejo; InputSlot al final.
-        return ["lp", "-d", queue, "-t", title, "-o", size_opt, "-o", "InputSlot=" + slot, path]
-    return ["lp", "-d", queue, "-t", title, "-o", "InputSlot=" + slot, "-o", size_opt, path]
+        argv = ["lp", "-d", queue, "-t", title, "-o", size_opt, "-o", "InputSlot=" + slot]
+    else:
+        argv = ["lp", "-d", queue, "-t", title, "-o", "InputSlot=" + slot, "-o", size_opt]
+    if size_opt in CLIENTES_SIZES:
+        argv.extend(["-o", "orientation-requested=3", "-o", "fitplot=false"])
+    argv.append(path)
+    return argv
 
 
 def _note_lp(lines):

@@ -104,7 +104,7 @@ class ClientesB761(unittest.TestCase):
         bridge.submit("DYMO_BODEGA_Twin_Turbo", pdf, rec_new, media, slot, title)
         n = lp_calls(rec_new)
         self.assertEqual(n, [["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
-                              "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"]])
+                              "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57", "-o", "orientation-requested=3", "-o", "fitplot=false"]])
         self.assertAlmostEqual(85.04 * 25.4 / 72.0, 30.0, places=2)
         self.assertAlmostEqual(144.57 * 25.4 / 72.0, 51.0, places=2)
         self.assertNotIn("w54h144.1", " ".join(n[0]))
@@ -123,7 +123,7 @@ class ClientesB761(unittest.TestCase):
         self.assertTrue(out["submitted"])
         n = lp_calls(rec)[0]
         self.assertEqual(n, ["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
-                             "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"])
+                             "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57", "-o", "orientation-requested=3", "-o", "fitplot=false"])
 
     def test_fallback_solo_si_lp_falla_sin_id(self):
         class FailFirst(Recorder):

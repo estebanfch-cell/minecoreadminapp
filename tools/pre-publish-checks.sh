@@ -24,4 +24,7 @@ echo "== b764: clic Clientes llega a etiq_enqueue; etiq_cuenta aceptada =="
 node tests/etiq-click-clientes-b764.mjs
 echo "== b765: clave única por clic; duplicado viejo (>60 s) crea trabajo nuevo =="
 timeout 60 node tests/etiq-clave-clic-b765.mjs
+echo "== b766: hoja v3 coincide puente/portal; Clientes PDF identico y lp sin auto-giro =="
+timeout 90 python3 tests/etiq_hoja_v2.py
+timeout 30 python3 tests/etiq_clientes_v3.py
 echo "OK pre-publish-checks"
