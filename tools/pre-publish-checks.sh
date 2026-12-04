@@ -9,4 +9,6 @@ echo "== parser sintético =="
 if [[ -f tests/solicitud-parse.mjs ]]; then
   node tests/solicitud-parse.mjs
 fi
+echo "== etiquetas: Clientes Twin Turbo = puente CUPS viejo + InputSlot=Right (b761) =="
+python3 tests/etiq_clientes_b761.py
 echo "OK pre-publish-checks"
