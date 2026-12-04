@@ -6,3 +6,9 @@
 BRIDGE_TOKEN=
 CUPS_QUEUE=
 API_BASE=https://bklbvwpkrdaojbezljsd.supabase.co/functions/v1/ventas-api
+
+# Twin Turbo (puente nuevo). El instalador las agrega solo.
+# PRINT_VIA=dymo_connect
+# DYMO_PRINTER=DYMO BODEGA Twin Turbo
+# DYMO_CONNECT=https://127.0.0.1:41951
+# DRY_RUN=0
