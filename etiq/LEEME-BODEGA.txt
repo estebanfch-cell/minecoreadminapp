@@ -13,3 +13,5 @@ Este ZIP no trae contraseñas ni el programa del servidor. No instala Homebrew, 
 Imprimir desde el teléfono manda el trabajo a la cola. Que CUPS lo acepte no confirma que el papel haya salido: míralo en la impresora. No se hizo una prueba física en esta Catalina desde aquí.
 
 El token del puente no se muestra. Queda en un archivo privado de tu usuario.
+
+Twin Turbo (dic 2026): ver LEEME-TWIN-TURBO.txt. La cola nueva es «DYMO BODEGA Twin Turbo». Este instructivo del puente CUPS (Wireless / clientes) sigue valiendo para esa cola antigua.
