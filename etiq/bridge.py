@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Puente saliente a ventas-api y a la DYMO Wireless (perfil Clientes).
+"""Puente saliente a ventas-api y a la DYMO LabelWriter 450 Twin Turbo
+(Connect: rollo izquierdo Bodega/hoja 57x102, derecho Clientes 19x51).
+Respaldo del puente CUPS solo-clientes: bridge-cups-clientes.py.
 
 Corre en Python 2.7.16 (el de Catalina) o en un Python 3 real.
 No abre puertos, no imprime el token y no habla con portal-api.
@@ -83,10 +85,26 @@ def load_config(path):
     queue = data.get("CUPS_QUEUE", "")
     if len(token) < 16:
         raise ValueError("falta BRIDGE_TOKEN")
-    if not QUEUE_RX.match(queue or ""):
+    via = (data.get("PRINT_VIA") or "dymo_connect").strip().lower()
+    if via not in ("dymo_connect", "cups"):
+        via = "dymo_connect"
+    if via == "cups" and not QUEUE_RX.match(queue or ""):
         raise ValueError("CUPS_QUEUE vacío o inválido")
+    if queue and not QUEUE_RX.match(queue):
+        raise ValueError("CUPS_QUEUE inválido")
     base = resolve_base(data.get("API_BASE") or ("https://%s/functions/v1/ventas-api" % ALLOWED_HOSTS[0]))
-    return {"token": token, "queue": queue, "api_base": base}
+    printer = data.get("DYMO_PRINTER") or "DYMO BODEGA Twin Turbo"
+    connect = (data.get("DYMO_CONNECT") or "https://127.0.0.1:41951").rstrip("/")
+    dry = (data.get("DRY_RUN") or "0").strip() in ("1", "true", "True", "yes")
+    return {
+        "token": token,
+        "queue": queue,
+        "api_base": base,
+        "print_via": via,
+        "dymo_printer": printer,
+        "dymo_connect": connect,
+        "dry_run": dry,
+    }
 
 
 def u_text(value):
@@ -426,6 +444,268 @@ def render_pdf(labels):
     return b"".join(out)
 
 
+
+# --- Twin Turbo / DYMO Connect (MD-50) ------------------------------------
+CONNECT_HOSTS = ("127.0.0.1", "localhost")
+FC = (
+    '<ForeColor Alpha="255" Red="0" Green="0" Blue="0"/>'
+    '<BackColor Alpha="0" Red="255" Green="255" Blue="255"/>'
+    '<LinkedObjectName></LinkedObjectName><Rotation>Rotation0</Rotation>'
+    '<IsMirrored>False</IsMirrored><IsVariable>False</IsVariable>'
+)
+
+
+def tw(mm):
+    return int(round(float(mm) / 25.4 * 1440))
+
+
+def xml_esc(text):
+    s = u_text(text)
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def text_obj(name, text, x, y, w, h, size, bold=False, align="Left", family="Arial"):
+    b = "True" if bold else "False"
+    return (
+        '<ObjectInfo><TextObject><Name>%s</Name>%s'
+        '<HorizontalAlignment>%s</HorizontalAlignment>'
+        '<VerticalAlignment>Middle</VerticalAlignment>'
+        '<TextFitMode>ShrinkToFit</TextFitMode>'
+        '<UseFullFontHeight>True</UseFullFontHeight>'
+        '<Verticalized>False</Verticalized><StyledText><Element><String>%s</String>'
+        '<Attributes><Font Family="%s" Size="%s" Bold="%s" Italic="False" '
+        'Underline="False" Strikeout="False"/>'
+        '<ForeColor Alpha="255" Red="0" Green="0" Blue="0"/>'
+        '</Attributes></Element></StyledText></TextObject>'
+        '<Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
+        % (xml_esc(name), FC, align, xml_esc(text), family, int(size), b,
+           tw(x), tw(y), tw(w), tw(h))
+    )
+
+
+def image_obj(b64, x, y, w, h):
+    if not b64:
+        return ""
+    return (
+        '<ObjectInfo><ImageObject><Name>LOGO</Name>%s<Image>%s</Image>'
+        '<ScaleMode>Uniform</ScaleMode><BorderWidth>0</BorderWidth>'
+        '<BorderColor Alpha="255" Red="0" Green="0" Blue="0"/>'
+        '<HorizontalAlignment>Left</HorizontalAlignment>'
+        '<VerticalAlignment>Center</VerticalAlignment></ImageObject>'
+        '<Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
+        % (FC, b64, tw(x), tw(y), tw(w), tw(h))
+    )
+
+
+def barcode_obj(text, x, y, w, h):
+    if not text:
+        return ""
+    return (
+        '<ObjectInfo><BarcodeObject><Name>BC</Name>%s<Text>%s</Text>'
+        '<Type>Code128Auto</Type><Size>Small</Size>'
+        '<TextPosition>None</TextPosition>'
+        '<TextFont Family="Arial" Size="6" Bold="False" Italic="False" Underline="False"/>'
+        '<CheckSumFont Family="Arial" Size="8" Bold="False" Italic="False" Underline="False"/>'
+        '<TextAlignment>Center</TextAlignment><CheckSumAlignment>Center</CheckSumAlignment>'
+        '</BarcodeObject><Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
+        % (FC, xml_esc(text), tw(x), tw(y), tw(w), tw(h))
+    )
+
+
+def diecut(paper, w_mm, h_mm, inner):
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<DieCutLabel Version="8.0" Units="twips">'
+        '<PaperOrientation>Landscape</PaperOrientation><Id>Address</Id>'
+        '<PaperName>%s</PaperName>'
+        '<DrawCommands><RoundRectangle X="0" Y="0" Width="%s" Height="%s" Rx="180" Ry="180"/>'
+        '</DrawCommands>%s</DieCutLabel>'
+        % (xml_esc(paper), tw(h_mm), tw(w_mm), inner)
+    )
+
+
+def logo_b64():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (
+        os.path.join(os.path.expanduser("~/.minecore-dymo"), "logo-login.png"),
+        os.path.join(here, "logo-login.png"),
+    ):
+        try:
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    data = handle.read()
+                if not data:
+                    continue
+                try:
+                    import base64
+                    return base64.b64encode(data).decode("ascii")
+                except Exception:
+                    return ""
+        except Exception:
+            continue
+    return ""
+
+
+def xml_clientes(fields):
+    nombre = u_text((fields or {}).get("nombre"))
+    sku = u_text((fields or {}).get("sku"))
+    qty = u_text((fields or {}).get("qty"))
+    ov = u_text((fields or {}).get("ov"))
+    inner = (
+        text_obj("N", nombre, 1.2, 0.6, 48.6, 8.8, 9, True, "Center")
+        + text_obj("S", sku, 1.2, 9.6, 22, 3.6, 8, True, "Left")
+        + text_obj("Q", (u"\u00d7" + qty) if qty else "", 23.4, 9.6, 8, 3.6, 8, True, "Center")
+        + text_obj("O", ov, 31.6, 9.6, 18.2, 3.6, 7, False, "Right")
+        + barcode_obj((fields or {}).get("barcode") or sku, 1.2, 13.4, 48.6, 5.0)
+    )
+    return diecut("11355 Multi-Purpose", 51, 19, inner)
+
+
+def xml_hoja(fields):
+    f = fields or {}
+    nombre = u_text(f.get("nombre") or "")
+    cedula = u_text(f.get("cedula") or "")
+    tel = u_text(f.get("telefono") or "")
+    lugar = u_text(f.get("lugar") or "")
+    ov = u_text(f.get("ov") or "")
+    po = u_text(f.get("po") or "")
+    n = u_text(f.get("caja_n") or "1")
+    m = u_text(f.get("caja_m") or "1")
+    rem = "Minecore S.A.S.  \u00b7  RUC 1793194965001  \u00b7  Tel. +593 99 726 3425"
+    meta = []
+    if cedula:
+        meta.append("Cedula / RUC " + cedula)
+    if tel:
+        meta.append("Tel. " + tel)
+    inner = image_obj(logo_b64(), 2.0, 1.4, 22, 4.2)
+    inner += text_obj("R", rem, 25.0, 1.4, 75.0, 4.2, 6, False, "Left")
+    inner += text_obj("DT", "DESTINATARIO", 2.0, 6.4, 98.0, 3.0, 5, True, "Left")
+    inner += text_obj("N", nombre, 2.0, 9.4, 98.0, 14.5, 16, True, "Left")
+    inner += text_obj("M", "   \u00b7   ".join(meta), 2.0, 24.2, 98.0, 5.5, 8, False, "Left")
+    inner += text_obj("L", lugar, 2.0, 30.0, 98.0, 12.0, 8, False, "Left")
+    inner += text_obj("OV", "OV  " + (ov or "\u2014"), 2.0, 43.0, 33.0, 12.0, 8, True, "Left")
+    inner += text_obj("OC", "OC  " + (po or "\u2014"), 35.5, 43.0, 33.0, 12.0, 8, True, "Center")
+    inner += text_obj("CJ", "CAJA  " + n + " de " + m, 69.0, 43.0, 31.0, 12.0, 9, True, "Right")
+    return diecut("30256 Shipping", 102, 57, inner)
+
+
+def label_xml(lab):
+    profile = str((lab or {}).get("profile") or "").lower()
+    fields = (lab or {}).get("fields") or {}
+    if profile == "hoja_destino":
+        return xml_hoja(fields)
+    return xml_clientes(fields)
+
+
+def roll_for(lab):
+    preset = (lab or {}).get("twin_turbo_roll")
+    if preset in ("Left", "Right", "Auto"):
+        return preset
+    profile = str((lab or {}).get("profile") or "clientes").lower()
+    if profile in ("bodega", "hoja_destino"):
+        return "Left"
+    return "Right"
+
+
+def print_params_xml(lab):
+    copies = 1
+    try:
+        copies = int((lab or {}).get("copies") or 1)
+    except (TypeError, ValueError):
+        copies = 1
+    if copies < 1:
+        copies = 1
+    return (
+        "<LabelWriterPrintParams><Copies>%d</Copies>"
+        "<TwinTurboRoll>%s</TwinTurboRoll></LabelWriterPrintParams>"
+        % (copies, roll_for(lab))
+    )
+
+
+def connect_ssl():
+    try:
+        ctx = ssl._create_unverified_context()
+    except Exception:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def connect_open(url, data=None, timeout=8):
+    req = Request(url, data=data)
+    if data is not None:
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    return urlopen(req, timeout=timeout, context=connect_ssl())
+
+
+def connect_host_ok(cfg):
+    host = urlsplit(cfg.get("dymo_connect") or "https://127.0.0.1:41951").hostname or ""
+    return host in CONNECT_HOSTS
+
+
+def connect_online(cfg):
+    """DYMO Connect en localhost y la cola Twin Turbo visible. No imprime."""
+    if not connect_host_ok(cfg):
+        return False
+    base = cfg.get("dymo_connect") or "https://127.0.0.1:41951"
+    wanted = u_text(cfg.get("dymo_printer") or "DYMO BODEGA Twin Turbo")
+    try:
+        resp = connect_open(base + "/DYMO/DLS/Printing/StatusConnected", timeout=4)
+        body = _text(resp.read())
+        if "true" not in body.lower():
+            return False
+        resp = connect_open(base + "/DYMO/DLS/Printing/GetPrinters", timeout=6)
+        blob = _text(resp.read())
+        if wanted and wanted in blob:
+            return True
+        return "Twin Turbo" in blob or "TwinTurbo" in blob
+    except Exception:
+        return False
+
+
+def connect_print(cfg, lab):
+    """Una etiqueta. Si dry_run, no abre PrintLabel."""
+    if cfg.get("dry_run"):
+        return {"outcome": "accepted", "cups_job_id": "dry_run", "sent": False}
+    if not connect_host_ok(cfg):
+        return {"outcome": "send_error", "cups_job_id": None, "sent": False}
+    try:
+        from urllib.parse import urlencode
+    except ImportError:
+        from urllib import urlencode
+    body = urlencode({
+        "printerName": cfg.get("dymo_printer") or "DYMO BODEGA Twin Turbo",
+        "printParamsXml": print_params_xml(lab),
+        "labelXml": label_xml(lab),
+        "labelSetXml": "",
+    })
+    if not isinstance(body, bytes):
+        body = body.encode("utf-8")
+    try:
+        resp = connect_open(
+            (cfg.get("dymo_connect") or "https://127.0.0.1:41951") + "/DYMO/DLS/Printing/PrintLabel",
+            data=body,
+            timeout=25,
+        )
+        code = getattr(resp, "code", None) or getattr(resp, "status", None) or 200
+        _text(resp.read())
+        if int(code) >= 400:
+            return {"outcome": "send_error", "cups_job_id": None, "sent": False}
+        return {"outcome": "accepted", "cups_job_id": "dymo-connect", "sent": True}
+    except Exception:
+        return {"outcome": "send_error", "cups_job_id": None, "sent": False}
+
+
+def connect_print_job(cfg, labels):
+    last = {"outcome": "send_error", "cups_job_id": None, "sent": False}
+    for lab in labels:
+        last = connect_print(cfg, lab)
+        if last.get("outcome") != "accepted":
+            return last
+    return last
+
+
 def job_ok(job):
     if not isinstance(job, dict):
         return False
@@ -438,19 +718,28 @@ def job_ok(job):
     for lab in labels:
         if not isinstance(lab, dict):
             return False
-        if lab.get("profile") != PROFILE or lab.get("paper") != PAPER:
-            return False
+        profile = str(lab.get("profile") or "").lower()
         try:
             width = float(lab.get("width_mm"))
             height = float(lab.get("height_mm"))
         except (TypeError, ValueError):
             return False
-        if abs(width - WIDTH_MM) > 0.2 or abs(height - HEIGHT_MM) > 0.2:
-            return False
         fields = lab.get("fields") or {}
-        for name in FIELDS:
-            if name not in fields:
+        if not isinstance(fields, dict):
+            return False
+        if profile == "clientes":
+            if abs(width - 51.0) > 0.2 or abs(height - 19.0) > 0.2:
                 return False
+            for name in FIELDS:
+                if name not in fields:
+                    return False
+        elif profile == "hoja_destino":
+            if abs(width - 102.0) > 0.2 or abs(height - 57.0) > 0.2:
+                return False
+            if not u_text(fields.get("nombre")):
+                return False
+        else:
+            return False
         for key in FORBIDDEN:
             if key in lab or key in fields:
                 return False
@@ -512,9 +801,15 @@ def submit(queue, pdf_bytes, run):
             pass
 
 
-def step(transport, queue, run):
-    """Una vuelta. Como máximo un lp. Un resultado ambiguo no dispara otro lp."""
-    online = cups_online(queue, run)
+def step(transport, queue, run, cfg=None):
+    """Una vuelta. En Connect, como máximo un trabajo (varias etiquetas del mismo job).
+    Un resultado ambiguo no dispara otro envío. dry_run no llama a PrintLabel."""
+    cfg = cfg or {}
+    via = (cfg.get("print_via") or "dymo_connect")
+    if via == "dymo_connect":
+        online = connect_online(cfg)
+    else:
+        online = cups_online(queue, run)
     transport("heartbeat", {"printer_online": bool(online)})
     if not online:
         return {"did": "printer_offline", "submitted": False, "lp": 0}
@@ -530,7 +825,12 @@ def step(transport, queue, run):
             "cups_job_id": "",
         })
         return {"did": "rejected", "submitted": False, "lp": 0}
-    result = submit(queue, render_pdf(job["labels"]), run)
+    if via == "dymo_connect":
+        result = connect_print_job(cfg, job.get("labels") or [])
+        lp = 0
+    else:
+        result = submit(queue, render_pdf(job["labels"]), run)
+        lp = 1
     transport("report", {
         "job_id": job.get("id"),
         "attempt_id": claimed.get("attempt_id"),
@@ -541,7 +841,7 @@ def step(transport, queue, run):
         "did": result["outcome"],
         "submitted": result["outcome"] == "accepted",
         "cups_job_id": result.get("cups_job_id"),
-        "lp": 1,
+        "lp": lp,
         "physically_printed": False,
     }
 
@@ -694,7 +994,7 @@ def main(argv):
 
     while True:
         try:
-            step(transport, cfg["queue"], default_run)
+            step(transport, cfg.get("queue") or "", default_run, cfg)
         except Exception as exc:
             sys_msg = exc.__class__.__name__
             sys.stdout.write("puente: %s\n" % sys_msg)

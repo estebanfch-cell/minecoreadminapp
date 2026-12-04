@@ -1,10 +1,10 @@
-/* MD-50: Imprimir hoja de destino (encomienda) en Preparar orden.
-   Interruptor por usuario ~prep.e.hoja_dest=1 (apagado por defecto).
-   PDF A4 retrato, sin precios. No envía trabajo a la impresora remota. */
+/* MD-50 / t2224u: hoja de destino = etiqueta DYMO 102×57 mm apaisada (rollo izquierdo).
+   Interruptor ~prep.e.hoja_dest=1 (apagado por defecto). Sin precios.
+   Imprime por el puente remoto al Twin Turbo Left; el PDF 57×102 es el respaldo. */
 (function (root) {
   'use strict';
   var PERM = 'prep.e.hoja_dest';
-  /* Identidad ya usada en el portal / PDFs / privacidad.html / soporte.html. No inventar. */
+  var W = 102, H = 57;
   var REMITENTE = {
     nombre: 'Minecore S.A.S.',
     ruc: '1793194965001',
@@ -34,7 +34,7 @@
       var done = false;
       var t = setTimeout(function () {
         if (!done) { done = true; reject(new Error('Sin respuesta')); }
-      }, ms || 20000);
+      }, ms || 25000);
       call.then(function (r) {
         if (done) return;
         done = true;
@@ -78,11 +78,11 @@
     close();
     var d = root.document.createElement('div');
     d.id = 'hd-mod';
-    d.className = 'hd-mod';
     d.style.cssText = 'position:fixed;inset:0;z-index:9600;background:rgba(5,10,16,.86);overflow:auto;padding:12px;box-sizing:border-box';
     d.innerHTML = '<div class="hd-sheet" style="max-width:520px;width:100%;margin:0 auto;background:#111a26;color:#e8eef6;border:1px solid #2a3d52;border-radius:12px;padding:14px;box-sizing:border-box">' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:16px">Hoja de destino</b>' +
       '<button type="button" class="chip" style="margin-left:auto;min-height:40px" onclick="MCHojaDest.cerrar()">Cerrar</button></div>' +
+      '<div class="cbz-muted" style="font-size:12px;margin:6px 0">Etiqueta 57×102 mm apaisada · rollo izquierdo (Bodega) del Twin Turbo. Sin precios.</div>' +
       '<div id="hd-st" class="cbz-muted" style="margin:8px 0;font-size:12.5px">Cargando datos de la OV…</div>' +
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Nombre del destinatario' +
       '<input class="uinput" id="hd-nombre" style="width:100%;box-sizing:border-box;margin-top:4px" autocomplete="name"></label>' +
@@ -100,9 +100,10 @@
       '<label class="cbz-muted" style="flex:0 1 90px;font-size:12px">de' +
       '<input class="uinput" id="hd-caja-m" type="number" min="1" value="1" style="width:100%;box-sizing:border-box;margin-top:4px;min-height:40px"></label>' +
       '</div>' +
-      '<div class="cbz-muted" style="font-size:11.5px;margin-top:6px">Si «de» es mayor que 1, se genera una hoja por cada caja (1 de M, 2 de M, …). Sin precios.</div>' +
+      '<div class="cbz-muted" style="font-size:11.5px;margin-top:6px">Si «de» es mayor que 1, se imprime una etiqueta por cada caja (1 de M, 2 de M, …).</div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' +
-      '<button type="button" class="cbz-btn hd-go" style="flex:1 1 100%;min-height:44px;box-sizing:border-box;white-space:normal;line-height:1.25;padding:8px 12px" id="hd-go" onclick="MCHojaDest.imprimir()">Generar PDF de la hoja de destino</button>' +
+      '<button type="button" class="cbz-btn" style="flex:1 1 100%;min-height:44px;box-sizing:border-box;white-space:normal;line-height:1.25;padding:8px 12px" id="hd-print" onclick="MCHojaDest.imprimirRemoto()">Imprimir en bodega (rollo izquierdo)</button>' +
+      '<button type="button" class="chip" style="flex:1 1 100%;min-height:44px;box-sizing:border-box;white-space:normal;line-height:1.25;padding:8px 12px" id="hd-pdf" onclick="MCHojaDest.descargarPdf()">Descargar PDF (57×102 mm)</button>' +
       '</div>' +
       '<input type="hidden" id="hd-so" value="' + esc(so) + '">' +
       '<input type="hidden" id="hd-ov" value="' + esc(ov) + '">' +
@@ -147,6 +148,22 @@
     if (!isFinite(n) || n < min) return min;
     return n;
   }
+  function leerForm() {
+    var n0 = entero(val('hd-caja-n'), 1);
+    var m = entero(val('hd-caja-m'), 1);
+    if (n0 > m) n0 = 1;
+    return {
+      ov: val('hd-ov'),
+      so: val('hd-so'),
+      po: val('hd-po'),
+      nombre: val('hd-nombre'),
+      cedula: val('hd-cedula'),
+      telefono: val('hd-tel'),
+      lugar: val('hd-lugar'),
+      n: n0,
+      m: m
+    };
+  }
   function logoData() {
     return new Promise(function (resolve) {
       var img = new Image();
@@ -160,7 +177,7 @@
         } catch (e) { resolve(null); }
       };
       img.onerror = function () { resolve(null); };
-      img.src = LOGO + (LOGO.indexOf('?') >= 0 ? '' : '?v=756');
+      img.src = LOGO + (LOGO.indexOf('?') >= 0 ? '' : '?v=757');
     });
   }
   function loadJsPDF() {
@@ -168,127 +185,212 @@
     if (root.jspdf && root.jspdf.jsPDF) return Promise.resolve(root.jspdf.jsPDF);
     return Promise.reject(new Error('No se pudo cargar el generador de PDF'));
   }
-  function dibujar(doc, d, logo) {
-    var W = 210, H = 297, M = 16;
-    var y = 14;
-    if (logo && logo.url) {
-      var lw = 78, lh = lw * ((logo.h || 118) / (logo.w || 640));
-      doc.addImage(logo.url, 'PNG', (W - lw) / 2, y, lw, lh);
-      y += lh + 6;
+  function fitLines(doc, text, font, style, maxSize, minSize, maxW, maxH) {
+    var t = String(text || ''), size = maxSize, lines, lh;
+    doc.setFont(font, style);
+    while (size >= minSize) {
+      doc.setFontSize(size);
+      lines = t ? doc.splitTextToSize(t, maxW) : [''];
+      lh = size * 0.38;
+      if (lines.length * lh <= maxH + 0.05) {
+        var wide = false, i;
+        for (i = 0; i < lines.length; i++) {
+          if (doc.getTextWidth(String(lines[i])) > maxW + 0.05) { wide = true; break; }
+        }
+        if (!wide) return { size: size, lines: lines, lh: lh };
+      }
+      size = Math.round((size - 0.15) * 100) / 100;
     }
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.setTextColor(20, 30, 45);
-    doc.text('HOJA DE DESTINO', W / 2, y + 6, { align: 'center' });
-    y += 12;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.setTextColor(60, 70, 80);
-    doc.text('Para encomienda / courier', W / 2, y, { align: 'center' });
-    y += 8;
-    /* OV + caja */
-    doc.setFillColor(240, 244, 248);
-    doc.roundedRect(M, y, W - 2 * M, 22, 2, 2, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.setTextColor(20, 30, 45);
-    doc.text('OV ' + (d.ov || '—'), M + 4, y + 9);
-    doc.setFontSize(14);
-    doc.text('CAJA ' + d.n + ' de ' + d.m, W - M - 4, y + 9, { align: 'right' });
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.text(d.po ? ('OC del cliente: ' + d.po) : 'OC del cliente: —', M + 4, y + 17);
-    y += 28;
-    function caja(titulo, lineas) {
-      var h = 8 + lineas.length * 6 + 6;
-      doc.setDrawColor(30, 50, 70);
-      doc.setLineWidth(0.4);
-      doc.roundedRect(M, y, W - 2 * M, h, 2, 2, 'S');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.setTextColor(80, 90, 100);
-      doc.text(titulo, M + 4, y + 6);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(11);
-      doc.setTextColor(20, 30, 45);
-      var ty = y + 13;
-      lineas.forEach(function (ln) {
-        var rows = doc.splitTextToSize(ln, W - 2 * M - 8);
-        rows.forEach(function (r) {
-          doc.text(r, M + 4, ty);
-          ty += 6;
-        });
-      });
-      y = ty + 6;
-      return y;
-    }
-    caja('REMITENTE', [
-      REMITENTE.nombre,
-      'RUC ' + REMITENTE.ruc,
-      REMITENTE.direccion,
-      REMITENTE.ciudad,
-      'Tel. ' + REMITENTE.telefono
-    ]);
-    y += 2;
-    var dest = [];
-    dest.push(d.nombre || '—');
-    if (d.cedula) dest.push('Cédula / RUC ' + d.cedula);
-    if (d.telefono) dest.push('Tel. ' + d.telefono);
-    var lugar = String(d.lugar || '').split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
-    if (!lugar.length) lugar = ['—'];
-    dest = dest.concat(lugar);
-    caja('DESTINATARIO', dest);
-    y += 8;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(100, 110, 120);
-    doc.text('Minecore S.A.S.  ·  ' + REMITENTE.web + '  ·  hoja de destino (sin valores)', W / 2, H - 12, { align: 'center' });
+    doc.setFontSize(minSize);
+    return { size: minSize, lines: t ? doc.splitTextToSize(t, maxW) : [''], lh: minSize * 0.38 };
   }
-  function imprimir() {
-    if (!ok()) return;
-    var ov = val('hd-ov');
-    var d0 = {
-      ov: ov,
-      po: val('hd-po'),
-      nombre: val('hd-nombre'),
-      cedula: val('hd-cedula'),
-      telefono: val('hd-tel'),
-      lugar: val('hd-lugar')
-    };
-    var n0 = entero(val('hd-caja-n'), 1);
-    var m = entero(val('hd-caja-m'), 1);
-    if (n0 > m) n0 = 1;
-    if (!d0.nombre) { st('Escribe el nombre del destinatario.', true); return; }
-    var go = root.document.getElementById('hd-go');
-    if (go) { go.disabled = true; go.textContent = 'Generando PDF…'; }
-    st('Generando PDF…');
-    Promise.all([loadJsPDF(), logoData()]).then(function (pack) {
+  function dibujar(doc, d, logo) {
+    var m = 1.8;
+    /* fondo limpio */
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, W, H, 'F');
+    var y = 1.4;
+    var logoW = 22, logoH = 4.1;
+    if (logo && logo.url && logo.w) logoH = logoW * ((logo.h || 118) / (logo.w || 640));
+    if (logo && logo.url) {
+      try { doc.addImage(logo.url, 'PNG', m, y, logoW, logoH); } catch (e) {}
+    }
+    var remX = (logo && logo.url) ? m + logoW + 1.6 : m;
+    var remW = W - remX - m;
+    var remTxt = REMITENTE.nombre + '  ·  RUC ' + REMITENTE.ruc + '  ·  Tel. ' + REMITENTE.telefono;
+    var rem = fitLines(doc, remTxt, 'helvetica', 'normal', 5.2, 3.2, remW, 6);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(rem.size);
+    doc.setTextColor(50, 58, 68);
+    var remY = y + Math.max(logoH, rem.lines.length * rem.lh) / 2 + rem.lh * 0.15;
+    doc.text(rem.lines, remX, remY);
+    y = y + Math.max(logoH, rem.lines.length * rem.lh) + 1.1;
+    doc.setDrawColor(180, 188, 196);
+    doc.setLineWidth(0.2);
+    doc.line(m, y, W - m, y);
+    y += 1.2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5);
+    doc.setTextColor(90, 98, 108);
+    doc.text('DESTINATARIO', m, y + 1.6);
+    y += 3.0;
+    var footTop = H - 11.2;
+    var nameH = Math.max(7, Math.min(14, (footTop - y) * 0.42));
+    var name = fitLines(doc, d.nombre || '—', 'helvetica', 'bold', 16, 7, W - 2 * m, nameH);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(name.size);
+    doc.setTextColor(16, 24, 36);
+    doc.text(name.lines, m, y + name.lh);
+    y += name.lines.length * name.lh + 1.0;
+    var meta = [];
+    if (d.cedula) meta.push('Cédula / RUC ' + d.cedula);
+    if (d.telefono) meta.push('Tel. ' + d.telefono);
+    var metaTxt = meta.join('   ·   ');
+    if (metaTxt) {
+      var mt = fitLines(doc, metaTxt, 'helvetica', 'normal', 8, 5, W - 2 * m, 6);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(mt.size);
+      doc.setTextColor(30, 38, 48);
+      doc.text(mt.lines, m, y + mt.lh);
+      y += mt.lines.length * mt.lh + 0.7;
+    }
+    var lugH = Math.max(5, footTop - y - 0.6);
+    var lug = fitLines(doc, d.lugar || '—', 'helvetica', 'normal', 8.5, 5, W - 2 * m, lugH);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(lug.size);
+    doc.setTextColor(30, 38, 48);
+    doc.text(lug.lines, m, y + lug.lh);
+    /* pie: OV + OC + CAJA, sin solaparse */
+    var fy = H - 9.4;
+    doc.setDrawColor(180, 188, 196);
+    doc.line(m, fy, W - m, fy);
+    var colW = (W - 2 * m) / 3;
+    function pie(x, title, value, align) {
+      var t1 = fitLines(doc, title, 'helvetica', 'normal', 5, 3.5, colW - 0.6, 3.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(t1.size);
+      doc.setTextColor(90, 98, 108);
+      var tx = align === 'right' ? x + colW : (align === 'center' ? x + colW / 2 : x);
+      doc.text(t1.lines[0] || title, tx, fy + 2.8, align ? { align: align } : undefined);
+      var t2 = fitLines(doc, value || '—', 'helvetica', 'bold', 8.5, 5, colW - 0.6, 5.2);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(t2.size);
+      doc.setTextColor(16, 24, 36);
+      doc.text(t2.lines[0] || '—', tx, fy + 7.2, align ? { align: align } : undefined);
+    }
+    pie(m, 'OV', d.ov || '—', 'left');
+    pie(m + colW, 'OC del cliente', d.po || '—', 'center');
+    pie(m + 2 * colW, 'CAJA', (d.n || 1) + ' de ' + (d.m || 1), 'right');
+  }
+  function hacerPdf(form) {
+    return Promise.all([loadJsPDF(), logoData()]).then(function (pack) {
       var jsPDF = pack[0], logo = pack[1];
-      var doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
-      for (var n = n0; n <= m; n++) {
-        if (n > n0) doc.addPage('a4', 'portrait');
+      var doc = new jsPDF({ unit: 'mm', format: [W, H], orientation: 'landscape' });
+      for (var n = form.n; n <= form.m; n++) {
+        if (n > form.n) doc.addPage([W, H], 'landscape');
         dibujar(doc, {
-          ov: d0.ov, po: d0.po, nombre: d0.nombre, cedula: d0.cedula,
-          telefono: d0.telefono, lugar: d0.lugar, n: n, m: m
+          ov: form.ov, po: form.po, nombre: form.nombre, cedula: form.cedula,
+          telefono: form.telefono, lugar: form.lugar, n: n, m: form.m
         }, logo);
       }
-      var blob = doc.output('blob');
-      var nm = 'Hoja_destino_' + (d0.ov || 'OV') + '_caja_' + n0 + (m > n0 ? '-' + m : '') + '.pdf';
-      if (typeof root.MCsaveBlob === 'function') root.MCsaveBlob(blob, nm);
+      return { doc: doc, blob: doc.output('blob') };
+    });
+  }
+  function descargarPdf() {
+    if (!ok()) return;
+    var form = leerForm();
+    if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
+    var go = root.document.getElementById('hd-pdf');
+    if (go) { go.disabled = true; }
+    st('Generando PDF 57×102 mm…');
+    hacerPdf(form).then(function (r) {
+      var nm = 'Hoja_destino_' + (form.ov || 'OV') + '_caja_' + form.n + (form.m > form.n ? '-' + form.m : '') + '.pdf';
+      if (typeof root.MCsaveBlob === 'function') root.MCsaveBlob(r.blob, nm);
       else {
         var a = root.document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        a.href = URL.createObjectURL(r.blob);
         a.download = nm;
         root.document.body.appendChild(a);
         a.click();
         setTimeout(function () { a.remove(); }, 500);
       }
-      st('PDF listo: ' + nm + '. No se envió a la impresora.');
-      if (go) { go.disabled = false; go.textContent = 'Generar PDF de la hoja de destino'; }
+      st('PDF listo: ' + nm + ' (57×102 mm). No se envió a la impresora.');
+      if (go) go.disabled = false;
     }).catch(function (e) {
       st((e && e.message) || 'No se pudo generar el PDF.', true);
-      if (go) { go.disabled = false; go.textContent = 'Generar PDF de la hoja de destino'; }
+      if (go) go.disabled = false;
     });
   }
-  root.MCHojaDest = { ok: ok, boton: boton, abrir: abrir, cerrar: close, imprimir: imprimir, REMITENTE: REMITENTE };
+  function tone(job) {
+    var s = job && job.status;
+    if (s === 'accepted_by_cups' || s === 'accepted') return 'Enviada al Twin Turbo (rollo izquierdo). Mira que salga el papel.';
+    if (s === 'queued' || s === 'claimed') return 'En cola hacia la impresora de bodega…';
+    if (s === 'send_error') return 'El puente no pudo enviarla. ¿DYMO Connect está abierto en la iMac?';
+    if (s === 'ambiguous') return 'El puente no confirmó la impresión. Revisa la impresora.';
+    return s ? ('Estado: ' + s) : 'Enviada a la cola remota.';
+  }
+  function seguir(jobId) {
+    var tries = 0;
+    return new Promise(function (resolve) {
+      function tick() {
+        tries += 1;
+        post('hoja_destino_status', { job_id: jobId }, 15000).then(function (r) {
+          var job = r && (r.job || r);
+          var s = job && job.status;
+          if (s === 'queued' || s === 'claimed') {
+            st(tone(job));
+            if (tries < 24) setTimeout(tick, 1500);
+            else resolve(job);
+            return;
+          }
+          resolve(job || r);
+        }).catch(function () {
+          if (tries < 8) setTimeout(tick, 2000);
+          else resolve({ status: 'sin_respuesta' });
+        });
+      }
+      setTimeout(tick, 800);
+    });
+  }
+  function imprimirRemoto() {
+    if (!ok()) return;
+    var form = leerForm();
+    if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
+    var go = root.document.getElementById('hd-print');
+    if (go) { go.disabled = true; go.textContent = 'Enviando a bodega…'; }
+    st('Encolando en el rollo izquierdo (Bodega 57×102)…');
+    var extra = {
+      caja_n: form.n,
+      caja_m: form.m,
+      nombre: form.nombre,
+      cedula: form.cedula,
+      telefono: form.telefono,
+      lugar: form.lugar,
+      po: form.po
+    };
+    if (/^[0-9a-f-]{36}$/i.test(form.so)) extra.id = form.so;
+    else extra.order_number = form.ov || form.so;
+    extra.idempotency_key = 'hoja:' + (form.so || form.ov) + ':' + form.n + '-' + form.m + ':' + Date.now();
+    post('hoja_destino_enqueue', extra).then(function (r) {
+      if (!r || r.ok === false) throw new Error((r && (r.error || r.message)) || 'No se pudo encolar');
+      var job = r.job || r;
+      var id = job && (job.id || job.job_id);
+      st('En cola. Esperando al puente de la iMac…');
+      if (!id) return job;
+      return seguir(id);
+    }).then(function (job) {
+      var s = job && job.status;
+      if (s === 'sin_respuesta') st('Se encoló, pero no hubo confirmación del puente. Revisa DYMO Connect en la iMac.', true);
+      else st(tone(job), s === 'send_error');
+      if (go) { go.disabled = false; go.textContent = 'Imprimir en bodega (rollo izquierdo)'; }
+    }).catch(function (e) {
+      st((e && e.message) || 'No se pudo enviar a la impresora.', true);
+      if (go) { go.disabled = false; go.textContent = 'Imprimir en bodega (rollo izquierdo)'; }
+    });
+  }
+  root.MCHojaDest = {
+    ok: ok, boton: boton, abrir: abrir, cerrar: close,
+    imprimirRemoto: imprimirRemoto, descargarPdf: descargarPdf,
+    REMITENTE: REMITENTE, W: W, H: H
+  };
 })(typeof window !== 'undefined' ? window : this);
