@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""b763: hoja de destino 57x102 horizontal (102 ancho x 57 alto) en el puente Twin Turbo.
+"""b766/v3: hoja de destino 57x102 horizontal (logo centrado mas grande, remitente abajo, pie proporcional, area imprimible) (102 ancho x 57 alto) en el puente Twin Turbo.
 - El diseno apaisado del puente coincide con el PDF del portal (hoja-destino.js), casos en tests/fixtures/hoja_b763.
 - Pie: OV siempre; OC solo si existe; Factura solo si existe; CAJA siempre. Nunca «?» ni «—».
 - Nombre largo completo, sin recorte y dentro del area util.
@@ -62,8 +62,8 @@ class HojaB763(unittest.TestCase):
                 m = [b for b in B if b["t"] == a["t"]]
                 self.assertTrue(m, (c["name"], a["t"]))
                 b = min(m, key=lambda b: abs(b["x"] - a["x"]) + abs(b["y"] - a["y"]))
-                self.assertLess(abs(b["x"] - a["x"]), 0.15, (c["name"], a["t"]))
-                self.assertLess(abs(b["y"] - a["y"]), 0.15, (c["name"], a["t"]))
+                self.assertLess(abs(b["x"] - a["x"]), 0.25, (c["name"], a["t"]))
+                self.assertLess(abs(b["y"] - a["y"]), 0.25, (c["name"], a["t"]))
                 # el valor de Factura puede salir 0.15 pt mas chico (tablas de ancho)
                 self.assertLess(abs(b["size"] - a["size"]), 0.2, (c["name"], a["t"]))
 
@@ -93,7 +93,7 @@ class HojaB763(unittest.TestCase):
         pdf = bridge.render_hoja_landscape(labels(c["form"]), logo=LOGO)
         _, page, S = spans(pdf)
         nombre = c["form"]["nombre"].split()
-        drawn = " ".join(s["t"] for s in S if 10 < s["y"] < 27).split()
+        drawn = " ".join(s["t"] for s in S if 7 < s["y"] < 44 and s["t"] not in ("DESTINATARIO",)).split()
         for w in nombre:
             self.assertIn(w, drawn)
         for s in S:

@@ -288,88 +288,113 @@
     doc.setFontSize(minSize);
     return { size: minSize, lines: t ? doc.splitTextToSize(t, maxW) : [''], lh: minSize * 0.38 };
   }
+  /* hoja-v2 (EFCH): igual que bridge.py draw_hoja. Logo horizontal centrado arriba, solo;
+     remitente como 2a linea bajo el pie; «Cédula/RUC:» y «Tel.:»; bloques repartidos en vertical;
+     pie proporcional (>= 3 mm entre valores). */
+  var PT_MM = 25.4 / 72;
+  function drawnLh(sizePt) { return 1.15 * sizePt * PT_MM; }
+  function textW(doc, text, style, size) {
+    doc.setFont('helvetica', style);
+    doc.setFontSize(size);
+    return doc.getTextWidth(String(text || ''));
+  }
   function dibujar(doc, d, logo) {
     var m = 1.8;
-    /* fondo limpio */
     doc.setFillColor(255, 255, 255);
     doc.rect(0, 0, W, H, 'F');
-    var y = 1.4;
-    var logoW = 22, logoH = 4.1;
-    if (logo && logo.url && logo.w) logoH = logoW * ((logo.h || 118) / (logo.w || 640));
+    /* cabecera: logo centrado, solo */
+    var logoW = 30, logoH = logoW * (118 / 640);
+    var topY = 1.4;
     if (logo && logo.url) {
-      try { doc.addImage(logo.url, 'PNG', m, y, logoW, logoH); } catch (e) {}
+      try { doc.addImage(logo.url, 'PNG', (W - logoW) / 2, topY, logoW, logoH); } catch (e) {}
     }
-    var remX = (logo && logo.url) ? m + logoW + 1.6 : m;
-    var remW = W - remX - m;
+    var headLine = topY + logoH + 1.1;
+    doc.setDrawColor(180, 188, 196);
+    doc.setLineWidth(0.2);
+    doc.line(m, headLine, W - m, headLine);
+    /* pie: linea, fila OV/OC/Factura/CAJA, remitente debajo */
+    var fy = H - 12.6;
+    var remBase = H - 1.5;
+    doc.line(m, fy, W - m, fy);
     var remTxt = REMITENTE.nombre + '  ·  RUC ' + REMITENTE.ruc + '  ·  Tel. ' + REMITENTE.telefono;
-    var rem = fitLines(doc, remTxt, 'helvetica', 'normal', 5.2, 3.2, remW, 6);
+    var rem = fitLines(doc, remTxt, 'helvetica', 'normal', 5.0, 3.2, W - 2 * m, 3);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(rem.size);
     doc.setTextColor(50, 58, 68);
-    var remY = y + Math.max(logoH, rem.lines.length * rem.lh) / 2 + rem.lh * 0.15;
-    doc.text(rem.lines, remX, remY);
-    y = y + Math.max(logoH, rem.lines.length * rem.lh) + 1.1;
-    doc.setDrawColor(180, 188, 196);
-    doc.setLineWidth(0.2);
-    doc.line(m, y, W - m, y);
-    y += 1.2;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5);
-    doc.setTextColor(90, 98, 108);
-    doc.text('DESTINATARIO', m, y + 1.6);
-    y += 3.0;
-    var footTop = H - 11.2;
-    var nameH = Math.max(7, Math.min(14, (footTop - y) * 0.42));
-    var name = fitLines(doc, d.nombre || '—', 'helvetica', 'bold', 16, 7, W - 2 * m, nameH);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(name.size);
-    doc.setTextColor(16, 24, 36);
-    doc.text(name.lines, m, y + name.lh);
-    y += name.lines.length * name.lh + 1.0;
+    doc.text(rem.lines[0] || remTxt, W / 2, remBase, { align: 'center' });
+    /* bloques del destinatario */
+    var blocks = [];
+    blocks.push({ kind: 'label', size: 5, lines: ['DESTINATARIO'], asc: 1.8, step: 0, desc: 0 });
+    var name = fitLines(doc, d.nombre || '—', 'helvetica', 'bold', 16, 7, W - 2 * m, 16);
+    blocks.push({ kind: 'name', size: name.size, lines: name.lines, asc: name.lh, step: drawnLh(name.size), desc: name.size * 0.21 * PT_MM });
     var meta = [];
-    if (d.cedula) meta.push('Cédula / RUC ' + d.cedula);
-    if (d.telefono) meta.push('Tel. ' + d.telefono);
-    var metaTxt = meta.join('   ·   ');
-    if (metaTxt) {
-      var mt = fitLines(doc, metaTxt, 'helvetica', 'normal', 8, 5, W - 2 * m, 6);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(mt.size);
-      doc.setTextColor(30, 38, 48);
-      doc.text(mt.lines, m, y + mt.lh);
-      y += mt.lines.length * mt.lh + 0.7;
+    if (String(d.cedula || '').trim()) meta.push('Cédula/RUC: ' + String(d.cedula).trim());
+    if (String(d.telefono || '').trim()) meta.push('Tel.: ' + String(d.telefono).trim());
+    if (meta.length) {
+      var mt = fitLines(doc, meta.join('   ·   '), 'helvetica', 'normal', 8, 5, W - 2 * m, 6);
+      blocks.push({ kind: 'meta', size: mt.size, lines: mt.lines, asc: mt.lh, step: drawnLh(mt.size), desc: mt.size * 0.21 * PT_MM });
     }
-    var lugH = Math.max(5, footTop - y - 0.6);
-    var lug = fitLines(doc, d.lugar || '—', 'helvetica', 'normal', 8.5, 5, W - 2 * m, lugH);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(lug.size);
-    doc.setTextColor(30, 38, 48);
-    doc.text(lug.lines, m, y + lug.lh);
-    /* pie: OV + OC + CAJA, sin solaparse */
-    var fy = H - 9.4;
-    doc.setDrawColor(180, 188, 196);
-    doc.line(m, fy, W - m, fy);
-    /* b762: OV siempre; OC solo si existe; Factura solo si existe; CAJA siempre. Nunca «?» ni «—». */
+    var lugTxt = limpio(d.lugar);
+    if (lugTxt) {
+      var lug = fitLines(doc, lugTxt, 'helvetica', 'normal', 8.5, 5, W - 2 * m, 11);
+      blocks.push({ kind: 'lugar', size: lug.size, lines: lug.lines, asc: lug.lh, step: drawnLh(lug.size), desc: lug.size * 0.21 * PT_MM });
+    }
+    var totalH = 0, bi;
+    for (bi = 0; bi < blocks.length; bi++) {
+      var bk = blocks[bi];
+      bk.h = bk.asc + (bk.lines.length - 1) * bk.step + bk.desc;
+      totalH += bk.h;
+    }
+    var nGaps = blocks.length + 1;
+    var gap = (fy - headLine - totalH) / nGaps;
+    if (gap < 0.8) gap = 0.8;
+    var used = totalH + gap * nGaps;
+    var y = headLine + (fy - headLine - used) / 2 + gap;
+    for (bi = 0; bi < blocks.length; bi++) {
+      var b2 = blocks[bi];
+      var base = y + b2.asc;
+      var bold = b2.kind === 'label' || b2.kind === 'name';
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(b2.size);
+      if (b2.kind === 'label') doc.setTextColor(90, 98, 108);
+      else if (b2.kind === 'name') doc.setTextColor(16, 24, 36);
+      else doc.setTextColor(30, 38, 48);
+      for (var li = 0; li < b2.lines.length; li++) doc.text(String(b2.lines[li]), m, base + li * b2.step);
+      y += b2.h + gap;
+    }
+    /* pie proporcional */
     var cols = [['OV', limpio(d.ov)]];
     if (limpio(d.po)) cols.push(['OC del cliente', limpio(d.po)]);
     if (limpio(d.factura)) cols.push(['Factura', limpio(d.factura)]);
     cols.push(['CAJA', (d.n || 1) + ' de ' + (d.m || 1)]);
-    var colW = (W - 2 * m) / cols.length;
-    function pie(x, title, value, align) {
-      var t1 = fitLines(doc, title, 'helvetica', 'normal', 5, 3.5, colW - 0.6, 3.5);
+    var k = cols.length, GAP = 3.0;
+    var avail = W - 2 * m, nat = [], tot = 0, ci;
+    for (ci = 0; ci < k; ci++) {
+      var wt = textW(doc, cols[ci][0], 'normal', 5);
+      var wv = textW(doc, cols[ci][1], 'bold', 8.5);
+      nat.push(Math.max(wt, wv));
+      tot += Math.max(wt, wv);
+    }
+    var libre = avail - GAP * (k - 1);
+    if (!tot) tot = 1;
+    var widths = [], sumW = 0;
+    for (ci = 0; ci < k; ci++) { var w0 = Math.max(6, libre * nat[ci] / tot); widths.push(w0); sumW += w0; }
+    var sc = libre / sumW, xs = [], acc = m;
+    for (ci = 0; ci < k; ci++) { widths[ci] *= sc; xs.push(acc); acc += widths[ci] + GAP; }
+    for (ci = 0; ci < k; ci++) {
+      var x = xs[ci], colW = widths[ci];
+      var align = ci === 0 ? null : (ci === k - 1 ? 'right' : 'center');
+      var tx = align === 'right' ? x + colW : (align === 'center' ? x + colW / 2 : x);
+      var t1 = fitLines(doc, cols[ci][0], 'helvetica', 'normal', 5, 3.5, colW - 0.6, 3.5);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(t1.size);
       doc.setTextColor(90, 98, 108);
-      var tx = align === 'right' ? x + colW : (align === 'center' ? x + colW / 2 : x);
-      doc.text(t1.lines[0] || title, tx, fy + 2.8, align ? { align: align } : undefined);
-      var t2 = fitLines(doc, value || '—', 'helvetica', 'bold', 8.5, 5, colW - 0.6, 5.2);
+      doc.text(t1.lines[0] || cols[ci][0], tx, fy + 2.8, align ? { align: align } : undefined);
+      var t2 = fitLines(doc, cols[ci][1] || '—', 'helvetica', 'bold', 8.5, 5, colW - 0.6, 5.2);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(t2.size);
       doc.setTextColor(16, 24, 36);
       doc.text(t2.lines[0] || '—', tx, fy + 7.2, align ? { align: align } : undefined);
-    }
-    for (var ci = 0; ci < cols.length; ci++) {
-      var al = ci === 0 ? 'left' : (ci === cols.length - 1 ? 'right' : 'center');
-      pie(m + ci * colW, cols[ci][0], cols[ci][1], al);
     }
   }
   function hacerPdf(form) {
@@ -485,6 +510,6 @@
   root.MCHojaDest = {
     ok: ok, boton: boton, abrir: abrir, cerrar: close, elegir: elegir,
     imprimirRemoto: imprimirRemoto, descargarPdf: descargarPdf,
-    REMITENTE: REMITENTE, W: W, H: H
+    REMITENTE: REMITENTE, W: W, H: H, _dibujar: dibujar
   };
 })(typeof window !== 'undefined' ? window : this);
