@@ -9,13 +9,15 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-760"
+BRIDGE_VERSION = "cups-tt-761"
 
 import io
 import json
 import os
 import re
 import ssl
+import struct
+import zlib
 import subprocess
 import sys
 import tempfile
@@ -97,6 +99,9 @@ def load_config(path):
     printer = data.get("DYMO_PRINTER") or "DYMO BODEGA Twin Turbo"
     connect = (data.get("DYMO_CONNECT") or "https://127.0.0.1:41951").rstrip("/")
     dry = (data.get("DRY_RUN") or "0").strip() in ("1", "true", "True", "yes")
+    hoja_rot = (data.get("HOJA_ROT") or "ccw").strip().lower()
+    if hoja_rot not in ("ccw", "cw"):
+        hoja_rot = "ccw"
     return {
         "token": token,
         "queue": queue,
@@ -105,6 +110,7 @@ def load_config(path):
         "dymo_printer": printer,
         "dymo_connect": connect,
         "dry_run": dry,
+        "hoja_rot": hoja_rot,
     }
 
 
@@ -808,107 +814,336 @@ def cups_pagesize_slot(labels):
         slot = "Left"
         if roll in ("Left", "Right", "Auto"):
             slot = roll
-        return "w167h288", slot, "Minecore-hoja"
+        return "PageSize=w167h288", slot, "Minecore-hoja"
+    # Clientes: exactamente lo que pedia el puente CUPS viejo de la Wireless
+    # (-o media=Custom.30x51mm, PDF 30x51), mas el rollo derecho.
     slot = "Right"
     if roll in ("Left", "Right", "Auto"):
         slot = roll
-    return "w54h144.1", slot, "Minecore-clientes"
+    return "media=Custom.30x51mm", slot, "Minecore-clientes"
 
 
-def render_job_pdf(labels):
+def es_hoja(labels):
+    page, _slot, _title = cups_pagesize_slot(labels or [])
+    return page == "PageSize=w167h288"
+
+
+def render_job_pdf(labels, hoja_rot="ccw"):
     labs = labels or []
     page, slot, title = cups_pagesize_slot(labs)
-    if page == "w167h288":
-        return render_hoja_pdf(labs), page, slot, title
+    if page == "PageSize=w167h288":
+        return render_hoja_cups(labs, rot=hoja_rot), page, slot, title
     return render_pdf(labs), page, slot, title
 
 
-def render_hoja_pdf(labels):
-    """PDF 167x288 pt = PageSize 30256 (aprox. 57x102 mm)."""
-    width, height = 167.0, 288.0
-    contents = []
-    for lab in labels or []:
-        fields = (lab or {}).get("fields") or {}
-        nombre = u_text(fields.get("nombre") or "")
-        cedula = u_text(fields.get("cedula") or "")
-        tel = u_text(fields.get("telefono") or "")
-        lugar = u_text(fields.get("lugar") or "")
-        ov = u_text(fields.get("ov") or "")
-        po = u_text(fields.get("po") or "")
-        n = u_text(fields.get("caja_n") or "1")
-        m = u_text(fields.get("caja_m") or "1")
-        rem = u"Minecore S.A.S.  ·  RUC 1793194965001  ·  Tel. +593 99 726 3425"
-        meta = []
-        if cedula:
-            meta.append(u"Cedula / RUC " + cedula)
-        if tel:
-            meta.append(u"Tel. " + tel)
-        meta_s = u"   ·   ".join(meta)
-        caja = u"CAJA  %s de %s" % (n, m)
-        parts = [b"BT", b"/F2 9 Tf", b"1 0 0 1 12 270 Tm (" + pdf_escape(rem) + b") Tj"]
-        parts += [b"/F2 8 Tf", b"1 0 0 1 12 252 Tm (" + pdf_escape(u"DESTINATARIO") + b") Tj"]
-        parts += [b"/F2 22 Tf", b"1 0 0 1 12 228 Tm (" + pdf_escape(nombre or u"—") + b") Tj"]
-        y = 198
-        if meta_s:
-            parts += [b"/F1 11 Tf", b"1 0 0 1 12 %.2f Tm (" % y + pdf_escape(meta_s) + b") Tj"]
-            y -= 16
-        if lugar:
-            parts += [b"/F1 11 Tf", b"1 0 0 1 12 %.2f Tm (" % y + pdf_escape(lugar) + b") Tj"]
-            y -= 16
-        parts += [b"/F2 11 Tf", b"1 0 0 1 12 28 Tm (" + pdf_escape(u"OV  " + (ov or u"—")) + b") Tj"]
-        parts += [b"1 0 0 1 12 14 Tm (" + pdf_escape(u"OC  " + (po or u"—") + u"    " + caja) + b") Tj", b"ET"]
-        contents.append(b"\n".join(parts))
+# --- b761: hoja de destino = diseno apaisado 102x57 del portal (hoja-destino.js), girado
+# dentro de la pagina vertical w167h288 del PPD (rollo izquierdo). HOJA_ROT=ccw|cw. ---
+def png_rgba(data):
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8; idat = b""; pal = None; trns = None
+    while pos < len(data):
+        ln = struct.unpack(">I", data[pos:pos+4])[0]; typ = data[pos+4:pos+8]; body = data[pos+8:pos+8+ln]
+        if typ == b"IHDR":
+            w, h, bd, ct, comp, filt, inter = struct.unpack(">IIBBBBB", body)
+        elif typ == b"PLTE": pal = body
+        elif typ == b"tRNS": trns = body
+        elif typ == b"IDAT": idat += body
+        elif typ == b"IEND": break
+        pos += 12 + ln
+    if bd != 8 or inter != 0: raise ValueError("png no soportado")
+    ch = {0:1, 2:3, 3:1, 4:2, 6:4}[ct]
+    raw = zlib.decompress(idat)
+    stride = w * ch
+    out = bytearray(); prev = bytearray(stride); p = 0
+    for y in range(h):
+        ft = raw[p]; p += 1
+        line = bytearray(raw[p:p+stride]); p += stride
+        for i in range(stride):
+            a = line[i-ch] if i >= ch else 0
+            b = prev[i]
+            c = prev[i-ch] if i >= ch else 0
+            if ft == 1: line[i] = (line[i] + a) & 255
+            elif ft == 2: line[i] = (line[i] + b) & 255
+            elif ft == 3: line[i] = (line[i] + ((a + b) >> 1)) & 255
+            elif ft == 4:
+                pp = a + b - c; pa = abs(pp-a); pb = abs(pp-b); pc = abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 255
+        out += line; prev = line
+    rgb = bytearray(); alpha = bytearray()
+    for i in range(w*h):
+        px = out[i*ch:(i+1)*ch]
+        if ct == 6: rgb += px[:3]; alpha.append(px[3])
+        elif ct == 2: rgb += px; alpha.append(255)
+        elif ct == 0: rgb += bytes([px[0]])*3; alpha.append(255)
+        elif ct == 4: rgb += bytes([px[0]])*3; alpha.append(px[1])
+        elif ct == 3:
+            k = px[0]; rgb += pal[k*3:k*3+3]; alpha.append(trns[k] if trns and k < len(trns) else 255)
+    return w, h, bytes(rgb), bytes(alpha)
+
+
+HD_PT = 72.0 / 25.4
+HD_W = 102.0
+HD_H = 57.0
+_HR = (278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+       556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+       1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+       667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+       333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+       556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584)
+_EXTRA = {0xB7: 278, 0xD7: 584, 0x2014: 1000, 0x2013: 556, 0xC9: 667, 0xE9: 556}
+REMITENTE = u"Minecore S.A.S.  \u00b7  RUC 1793194965001  \u00b7  Tel. +593 99 726 3425"
+
+
+def width_mm(text, size_pt, bold):
+    tab = _HB if bold else _HR
+    total = 0
+    for ch in u_text(text):
+        o = ord(ch)
+        if 32 <= o <= 126:
+            total += tab[o - 32]
+        else:
+            total += _EXTRA.get(o, 722 if bold else 556)
+    return total * float(size_pt) / 1000.0 / HD_PT
+
+
+def split_text(text, size_pt, bold, max_w):
+    """Como jsPDF splitTextToSize: respeta saltos de linea y parte por espacios."""
+    out = []
+    for para in u_text(text).replace(u"\r", u"").split(u"\n"):
+        words = para.split(u" ")
+        cur = None
+        for w in words:
+            trial = w if cur is None else cur + u" " + w
+            if cur is None or width_mm(trial, size_pt, bold) <= max_w:
+                cur = trial
+            else:
+                out.append(cur)
+                cur = w
+        out.append(cur if cur is not None else u"")
+    return out
+
+
+def fit_lines(text, bold, max_size, min_size, max_w, max_h):
+    t = u_text(text)
+    size = max_size
+    while size >= min_size:
+        lines = split_text(t, size, bold, max_w) if t else [u""]
+        lh = size * 0.38
+        if len(lines) * lh <= max_h + 0.05 and all(width_mm(l, size, bold) <= max_w + 0.05 for l in lines):
+            return size, lines, lh
+        size = round(size - 0.15, 2)
+    size = min_size
+    return size, (split_text(t, size, bold, max_w) if t else [u""]), size * 0.38
+
+
+def clean(v):
+    s = u_text(v).strip()
+    if s in (u"?", u"-", u"\u2014", u"\u2013"):
+        return u""
+    return s
+
+
+class Canvas(object):
+    """Dibuja en mm desde arriba-izquierda, como jsPDF unit mm."""
+    def __init__(self):
+        self.ops = []
+
+    def text(self, s, x_mm, y_mm, size_pt, bold, color, align=None):
+        s = u_text(s)
+        if not s:
+            return
+        w = width_mm(s, size_pt, bold)
+        if align == "center":
+            x_mm -= w / 2.0
+        elif align == "right":
+            x_mm -= w
+        r, g, b = color
+        self.ops.append(b"BT /%s %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td (" % (
+            b"FB" if bold else b"FR", size_pt, r / 255.0, g / 255.0, b / 255.0,
+            x_mm * HD_PT, (HD_H - y_mm) * HD_PT) + pdf_escape(s) + b") Tj ET")
+
+    def line(self, x1, y1, x2, y2, color, lw_pt):
+        r, g, b = color
+        self.ops.append(b"%.3f %.3f %.3f RG %.2f w %.2f %.2f m %.2f %.2f l S" % (
+            r / 255.0, g / 255.0, b / 255.0, lw_pt, x1 * HD_PT, (HD_H - y1) * HD_PT, x2 * HD_PT, (HD_H - y2) * HD_PT))
+
+    def image(self, x, y, w, h):
+        self.ops.append(b"q %.2f 0 0 %.2f %.2f %.2f cm /Im0 Do Q" % (w * HD_PT, h * HD_PT, x * HD_PT, (HD_H - y - h) * HD_PT))
+
+
+def footer_columns(d):
+    cols = [(u"OV", u_text(d.get("ov")) or u"\u2014")]
+    po = clean(d.get("po"))
+    if po:
+        cols.append((u"OC del cliente", po))
+    fac = clean(d.get("factura"))
+    if fac:
+        cols.append((u"Factura", fac))
+    cols.append((u"CAJA", u"%s de %s" % (u_text(d.get("n") or d.get("caja_n") or "1"), u_text(d.get("m") or d.get("caja_m") or "1"))))
+    return cols
+
+
+def draw_hoja(c, d, have_logo):
+    m = 1.8
+    y = 1.4
+    logo_w, logo_h = 22.0, 4.1
+    if have_logo:
+        logo_h = logo_w * (118.0 / 640.0)
+        c.image(m, y, logo_w, logo_h)
+    rem_x = m + logo_w + 1.6 if have_logo else m
+    rem_w = HD_W - rem_x - m
+    rs, rl, rlh = fit_lines(REMITENTE, False, 5.2, 3.2, rem_w, 6)
+    rem_y = y + max(logo_h, len(rl) * rlh) / 2.0 + rlh * 0.15
+    for i, ln in enumerate(rl):
+        c.text(ln, rem_x, rem_y + i * rlh, rs, False, (50, 58, 68))
+    y = y + max(logo_h, len(rl) * rlh) + 1.1
+    c.line(m, y, HD_W - m, y, (180, 188, 196), 0.2 * HD_PT)
+    y += 1.2
+    c.text(u"DESTINATARIO", m, y + 1.6, 5, True, (90, 98, 108))
+    y += 3.0
+    foot_top = HD_H - 11.2
+    name_h = max(7, min(14, (foot_top - y) * 0.42))
+    ns, nl, nlh = fit_lines(u_text(d.get("nombre")) or u"\u2014", True, 16, 7, HD_W - 2 * m, name_h)
+    for i, ln in enumerate(nl):
+        c.text(ln, m, y + nlh + i * nlh, ns, True, (16, 24, 36))
+    y += len(nl) * nlh + 1.0
+    meta = []
+    if u_text(d.get("cedula")).strip():
+        meta.append(u"C\u00e9dula / RUC " + u_text(d.get("cedula")).strip())
+    if u_text(d.get("telefono")).strip():
+        meta.append(u"Tel. " + u_text(d.get("telefono")).strip())
+    if meta:
+        ms, ml, mlh = fit_lines(u"   \u00b7   ".join(meta), False, 8, 5, HD_W - 2 * m, 6)
+        for i, ln in enumerate(ml):
+            c.text(ln, m, y + mlh + i * mlh, ms, False, (30, 38, 48))
+        y += len(ml) * mlh + 0.7
+    lug_h = max(5, foot_top - y - 0.6)
+    ls, ll, llh = fit_lines(u_text(d.get("lugar")).strip() or u"\u2014", False, 8.5, 5, HD_W - 2 * m, lug_h)
+    for i, ln in enumerate(ll):
+        c.text(ln, m, y + llh + i * llh, ls, False, (30, 38, 48))
+    fy = HD_H - 9.4
+    c.line(m, fy, HD_W - m, fy, (180, 188, 196), 0.2 * HD_PT)
+    cols = footer_columns(d)
+    k = len(cols)
+    col_w = (HD_W - 2 * m) / float(k)
+    for i, (title, value) in enumerate(cols):
+        x = m + i * col_w
+        if i == 0:
+            align, tx = None, x
+        elif i == k - 1:
+            align, tx = "right", x + col_w
+        else:
+            align, tx = "center", x + col_w / 2.0
+        t1 = fit_lines(title, False, 5, 3.5, col_w - 0.6, 3.5)
+        c.text(t1[1][0] or title, tx, fy + 2.8, t1[0], False, (90, 98, 108), align)
+        t2 = fit_lines(value, True, 8.5, 5, col_w - 0.6, 5.2)
+        c.text(t2[1][0] or value, tx, fy + 7.2, t2[0], True, (16, 24, 36), align)
+
+
+def build_pdf(contents, page_w_pt, page_h_pt, logo, rotate_cm=None):
     objects = []
     def add(blob):
         objects.append(blob)
         return len(objects)
-    font_id = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-    bold_id = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    fr = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    fb = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    img_id = smask_id = None
+    if logo:
+        w, h, rgb, alpha = png_rgba(logo)
+        zr = zlib.compress(rgb, 9)
+        za = zlib.compress(alpha, 9)
+        smask_id = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n" % (w, h, len(za)) + za + b"\nendstream")
+        img_id = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R /Length %d >>\nstream\n" % (w, h, smask_id, len(zr)) + zr + b"\nendstream")
+    xobj = b" /XObject << /Im0 %d 0 R >>" % img_id if img_id else b""
     page_ids = []
-    content_ids = []
     for blob in contents:
-        content_ids.append(add(b"<< /Length %d >>\nstream\n" % len(blob) + blob + b"\nendstream"))
-    for cid in content_ids:
-        page = (
-            "<< /Type /Page /Parent 0 0 R /MediaBox [0 0 %.2f %.2f] "
-            "/Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> /Contents %d 0 R >>"
-            % (width, height, font_id, bold_id, cid)
-        ).encode("ascii")
+        if rotate_cm:
+            blob = rotate_cm + b"\n" + blob
+        cid = add(b"<< /Length %d >>\nstream\n" % len(blob) + blob + b"\nendstream")
+        page = (b"<< /Type /Page /Parent 0 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /Font << /FR %d 0 R /FB %d 0 R >>%s >> /Contents %d 0 R >>"
+                % (page_w_pt, page_h_pt, fr, fb, xobj, cid))
         page_ids.append(add(page))
-    kids = " ".join("%d 0 R" % i for i in page_ids)
-    pages_id = add(("<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), kids)).encode("ascii"))
-    fixed = []
-    for obj in objects:
-        if obj.startswith(b"<< /Type /Page "):
-            obj = obj.replace(b"/Parent 0 0 R", ("/Parent %d 0 R" % pages_id).encode("ascii"), 1)
-        fixed.append(obj)
-    objects = fixed
-    catalog_id = add(("<< /Type /Catalog /Pages %d 0 R >>" % pages_id).encode("ascii"))
+    pages_id = add(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), b" ".join(b"%d 0 R" % i for i in page_ids)))
+    objects = [o.replace(b"/Parent 0 0 R", b"/Parent %d 0 R" % pages_id, 1) if o.startswith(b"<< /Type /Page ") else o for o in objects]
+    cat = add(b"<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
     out = [b"%PDF-1.4\n"]
-    offsets = [0]
+    offsets = []
     pos = len(out[0])
-    i = 1
-    while i <= len(objects):
-        rec = b"%d 0 obj\n" % i + objects[i - 1] + b"\nendobj\n"
+    for i, o in enumerate(objects, start=1):
+        rec = b"%d 0 obj\n" % i + o + b"\nendobj\n"
         offsets.append(pos)
         out.append(rec)
         pos += len(rec)
-        i += 1
     xref = pos
-    out.append(b"xref\n0 %d\n" % (len(objects) + 1))
-    out.append(b"0000000000 65535 f \n")
-    i = 1
-    while i <= len(objects):
-        out.append(("%010d 00000 n \n" % offsets[i]).encode("ascii"))
-        i += 1
-    out.append(("trailer<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, catalog_id, xref)).encode("ascii"))
+    out.append(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    for off in offsets:
+        out.append(b"%010d 00000 n \n" % off)
+    out.append(b"trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, cat, xref))
     return b"".join(out)
+
+
+def logo_bytes():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(os.path.expanduser("~/.minecore-dymo"), "logo-login.png"),
+                 os.path.join(here, "logo-login.png")):
+        try:
+            if os.path.isfile(path):
+                data = open(path, "rb").read()
+                if data:
+                    return data
+        except Exception:
+            pass
+    return None
+
+
+def render_hoja_landscape(labels, logo=None):
+    logo = logo if logo is not None else logo_bytes()
+    contents = []
+    for lab in labels or [{}]:
+        c = Canvas()
+        draw_hoja(c, (lab or {}).get("fields") or {}, bool(logo))
+        contents.append(b"\n".join(c.ops))
+    return build_pdf(contents, HD_W * HD_PT, HD_H * HD_PT, logo)
+
+
+def cups_rotation_cm(rot):
+    """Matriz que pone el diseno apaisado 102x57 (espacio PDF, y hacia arriba) dentro de
+    la pagina del PPD w167h288 (57x102, vertical en el avance).
+    ccw: al girar la etiqueta 90 grados en sentido antihorario se lee horizontal.
+    cw:  al girarla 90 grados en sentido horario se lee horizontal (180 respecto a ccw)."""
+    lw = HD_W * HD_PT
+    lh = HD_H * HD_PT
+    pw, ph = 167.0, 288.0
+    s = min(pw / lh, ph / lw)
+    if rot == "cw":
+        # x_p = pw_c - s*y_l ; y_p = s*x_l
+        ex = (pw + s * lh) / 2.0
+        ey = (ph - s * lw) / 2.0
+        return b"q 0 %.5f %.5f 0 %.5f %.5f cm" % (s, -s, ex, ey)
+    # ccw: x_p = s*y_l ; y_p = ph_c - s*x_l
+    ex = (pw - s * lh) / 2.0
+    ey = (ph + s * lw) / 2.0
+    return b"q 0 %.5f %.5f 0 %.5f %.5f cm" % (-s, s, ex, ey)
+
+
+def render_hoja_cups(labels, logo=None, rot="ccw"):
+    logo = logo if logo is not None else logo_bytes()
+    contents = []
+    for lab in labels or [{}]:
+        c = Canvas()
+        draw_hoja(c, (lab or {}).get("fields") or {}, bool(logo))
+        contents.append(b"\n".join(c.ops) + b"\nQ")
+    if rot not in ("ccw", "cw"):
+        rot = "ccw"
+    return build_pdf(contents, 167.0, 288.0, logo, rotate_cm=cups_rotation_cm(rot))
+
 
 
 def submit(queue, pdf_bytes, run, pagesize, slot, title):
     if not QUEUE_RX.match(queue or ""):
         return {"outcome": "send_error", "cups_job_id": None}
-    if pagesize not in ("w54h144.1", "w167h288"):
+    if pagesize not in ("media=Custom.30x51mm", "PageSize=w167h288"):
         return {"outcome": "send_error", "cups_job_id": None}
     if slot not in ("Left", "Right", "Auto"):
         return {"outcome": "send_error", "cups_job_id": None}
@@ -917,12 +1152,16 @@ def submit(queue, pdf_bytes, run, pagesize, slot, title):
         os.write(fd, pdf_bytes)
         os.close(fd)
         fd = None
-        argv = [
-            "lp", "-d", queue, "-t", title,
-            "-o", "InputSlot=" + slot,
-            "-o", "PageSize=" + pagesize,
-            path,
-        ]
+        if pagesize.startswith("media="):
+            # Mismo orden que el puente viejo; InputSlot al final.
+            argv = ["lp", "-d", queue, "-t", title, "-o", pagesize, "-o", "InputSlot=" + slot, path]
+        else:
+            argv = [
+                "lp", "-d", queue, "-t", title,
+                "-o", "InputSlot=" + slot,
+                "-o", pagesize,
+                path,
+            ]
         try:
             code, out, err = run(argv, 30)
         except Exception as exc:
@@ -969,15 +1208,16 @@ def step(transport, queue, run, cfg=None):
     job = claimed.get("job")
     if not job:
         return {"did": claimed.get("held") or "idle", "submitted": False, "lp": 0}
-    if not job_ok(job):
+    if not job_ok(job) or es_hoja(job.get("labels") or []):
+        # b761: la hoja de destino queda retenida en el puente (sin lp) hasta la version buena.
         transport("report", {
             "job_id": job.get("id"),
             "attempt_id": claimed.get("attempt_id"),
             "outcome": "send_error",
             "cups_job_id": "",
         })
-        return {"did": "rejected", "submitted": False, "lp": 0}
-    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [])
+        return {"did": "hoja_retenida" if job_ok(job) else "rejected", "submitted": False, "lp": 0}
+    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw")
     result = submit(queue, pdf, run, pagesize, slot, title)
     transport("report", {
         "job_id": job.get("id"),
