@@ -100,6 +100,18 @@ if rot not in ("ccw", "cw"):
             actual = line.strip().split("=", 1)[1].strip().lower()
     rot = actual if actual in ("ccw", "cw") else "ccw"
 raw = upsert(raw, "HOJA_ROT", rot)
+# b767: giro de Clientes 0/90/180/270. Si no se pasa y ya hay un valor valido, se conserva.
+crot = (os.environ.get("CLIENTES_ROT") or "").strip()
+valid = ("0", "90", "180", "270")
+if crot not in valid:
+    if crot:
+        raise SystemExit("CLIENTES_ROT debe ser 0, 90, 180 o 270")
+    actual = ""
+    for line in raw.splitlines():
+        if line.strip().startswith("CLIENTES_ROT="):
+            actual = line.strip().split("=", 1)[1].strip()
+    crot = actual if actual in valid else "180"
+raw = upsert(raw, "CLIENTES_ROT", crot)
 io.open(path, "w", encoding="utf-8").write(raw)
 os.chmod(path, 0o600)
 PY
@@ -135,5 +147,9 @@ if [ "$ROT_NOW" = "cw" ]; then
 else
   say "Si la hoja sale de cabeza, vuelve a correr: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | HOJA_ROT=cw /bin/bash"
 fi
+CROT_NOW="$(/usr/bin/awk -F= '/^CLIENTES_ROT=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
+[ -n "$CROT_NOW" ] || CROT_NOW="180"
+say "Clientes (rollo derecho): CLIENTES_ROT=$CROT_NOW (0/90/180/270). v4 por defecto 180: código en la franja angosta, texto en la ancha."
+say "Si hay que girar el código de barras: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | CLIENTES_ROT=180 /bin/bash"
 say "Para volver atras:"
 say "curl -fsSL https://portal.minecore.ec/etiq/revertir-twinturbo.sh | /bin/bash"
