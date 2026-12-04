@@ -21,3 +21,10 @@ alter table app.cliente_receptores enable row level security;
 revoke all on table app.cliente_receptores from public;
 revoke all on table app.cliente_receptores from anon;
 revoke all on table app.cliente_receptores from authenticated;
+
+-- t2229u (4 dic 2026, America/Guayaquil): título/alias único por cliente.
+alter table app.cliente_receptores add column if not exists titulo text not null default '';
+update app.cliente_receptores set titulo = nombre where btrim(titulo) = '' and btrim(coalesce(nombre,'')) <> '';
+alter table app.cliente_receptores add column if not exists titulo_norm text generated always as (lower(btrim(titulo))) stored;
+alter table app.cliente_receptores drop constraint if exists cliente_receptores_customer_id_nombre_norm_cedula_norm_key;
+create unique index if not exists cliente_receptores_customer_titulo_key on app.cliente_receptores (customer_id, titulo_norm);

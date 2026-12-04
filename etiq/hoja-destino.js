@@ -1,6 +1,6 @@
 /* MD-50 / t2224u / t2228u: hoja de destino = etiqueta DYMO 102×57 mm apaisada (rollo izquierdo).
    Interruptor ~prep.e.hoja_dest=1 (apagado por defecto). Sin precios.
-   Destinatario editable, prellenado con la empresa cliente; destinatarios guardados por cliente.
+   Destinatario editable, prellenado con la empresa cliente; destinatarios guardados por cliente, con título/alias único.
    Imprime por el puente remoto al Twin Turbo Left; el PDF 57×102 es el respaldo. */
 (function (root) {
   'use strict';
@@ -86,8 +86,7 @@
     var i, r, lab;
     for (i = 0; i < destMem.recs.length; i++) {
       r = destMem.recs[i] || {};
-      lab = destNorm(r.nombre) || 'Sin nombre';
-      if (destNorm(r.cedula)) lab += ' · ' + destNorm(r.cedula);
+      lab = destNorm(r.titulo) || destNorm(r.nombre) || 'Sin título';
       html += '<option value="' + esc(r.id) + '">' + esc(lab) + '</option>';
     }
     sel.innerHTML = html;
@@ -103,6 +102,7 @@
       }
     }
     if (!d) d = destMem.empresa || {};
+    setVal('hd-titulo', v && v !== 'empresa' ? (d.titulo || '') : '');
     setVal('hd-nombre', d.nombre);
     setVal('hd-cedula', d.cedula);
     setVal('hd-tel', d.telefono);
@@ -113,23 +113,29 @@
   }
   function guardarReceptor(form) {
     if (!form || !form.nombre || esEmpresa(form)) return Promise.resolve();
-    var extra = { nombre: form.nombre, cedula: form.cedula, telefono: form.telefono, lugar: form.lugar };
+    if (!form.titulo) {
+      st('Escribe un título para guardar este destinatario (p. ej. Erickson Machala).', true);
+      return Promise.resolve();
+    }
+    var extra = { titulo: form.titulo, nombre: form.nombre, cedula: form.cedula, telefono: form.telefono, lugar: form.lugar };
+    if (form.receptor_id) extra.receptor_id = form.receptor_id;
     if (/^[0-9a-f-]{36}$/i.test(form.so)) extra.id = form.so;
     else extra.order_number = form.ov || form.so;
     return post('hoja_destino_receptores_upsert', extra).then(function (r) {
-      if (!r || r.ok === false || !r.receptor) return;
+      if (!r || r.ok === false) { st((r && (r.error || r.message)) || 'No se pudo guardar el destinatario.', true); return; }
+      if (!r.receptor) return;
       var got = r.receptor, i, found = false;
       for (i = 0; i < destMem.recs.length; i++) {
         if (destMem.recs[i].id === got.id) { destMem.recs[i] = got; found = true; break; }
       }
       if (!found) destMem.recs.push(got);
       destMem.recs.sort(function (a, b) {
-        return destNorm(a.nombre).localeCompare(destNorm(b.nombre), 'es', { sensitivity: 'base' });
+        return destNorm(a.titulo || a.nombre).localeCompare(destNorm(b.titulo || b.nombre), 'es', { sensitivity: 'base' });
       });
       pintarRecs();
       var sel = root.document.getElementById('hd-rec');
       if (sel && got.id) sel.value = got.id;
-    }).catch(function () { /* no bloquea la impresión ni el PDF */ });
+    }).catch(function (e) { st((e && e.message) || 'No se pudo guardar el destinatario.', true); });
   }
   function abrir(btn) {
     if (!ok()) return;
@@ -147,6 +153,9 @@
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Destinatario' +
       '<select class="uinput" id="hd-rec" style="width:100%;box-sizing:border-box;margin-top:4px;min-height:40px" onchange="MCHojaDest.elegir(this.value)">' +
       '<option value="empresa">Empresa</option></select></label>' +
+      '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Título' +
+      '<input class="uinput" id="hd-titulo" style="width:100%;box-sizing:border-box;margin-top:4px" placeholder="p. ej. Erickson Machala" autocomplete="off"></label>' +
+      '<div class="cbz-muted" style="font-size:11.5px;margin-top:4px">El título es el alias en la lista de este cliente. La misma persona puede tener varios (Machala, Zumba, …). Puedes cambiarlo. Si escribes uno nuevo, se guarda al imprimir o descargar.</div>' +
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Nombre del destinatario' +
       '<input class="uinput" id="hd-nombre" style="width:100%;box-sizing:border-box;margin-top:4px" autocomplete="name"></label>' +
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Cédula / RUC' +
@@ -201,7 +210,7 @@
         setVal('hd-caja-n', '1');
         setVal('hd-caja-m', String(m));
       }
-      st('Revisa el destinatario. Elige Empresa o una persona guardada de este cliente; si escribes otra, se guarda al imprimir o descargar. OV ' + (r.ov || ov || '') + '.');
+      st('Revisa el destinatario. Elige Empresa o un título guardado de este cliente; los campos siguen editables. Si es otra persona o lugar, ponle un título y se guarda al imprimir o descargar. OV ' + (r.ov || ov || '') + '.');
     }).catch(function (e) {
       st((e && e.message) || 'No se pudieron cargar los datos de la OV.', true);
     });
@@ -219,6 +228,12 @@
       ov: val('hd-ov'),
       so: val('hd-so'),
       po: val('hd-po'),
+      titulo: val('hd-titulo'),
+      receptor_id: (function () {
+        var sel = root.document.getElementById('hd-rec');
+        var v = sel ? String(sel.value || '') : '';
+        return /^[0-9a-f-]{36}$/i.test(v) ? v : '';
+      })(),
       nombre: val('hd-nombre'),
       cedula: val('hd-cedula'),
       telefono: val('hd-tel'),
@@ -363,6 +378,7 @@
     if (!ok()) return;
     var form = leerForm();
     if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
+    if (!esEmpresa(form) && !form.titulo) { st('Escribe un título para guardar este destinatario (p. ej. Erickson Machala).', true); return; }
     guardarReceptor(form);
     var go = root.document.getElementById('hd-pdf');
     if (go) { go.disabled = true; }
@@ -420,6 +436,7 @@
     if (!ok()) return;
     var form = leerForm();
     if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
+    if (!esEmpresa(form) && !form.titulo) { st('Escribe un título para guardar este destinatario (p. ej. Erickson Machala).', true); return; }
     var go = root.document.getElementById('hd-print');
     guardarReceptor(form);
     if (go) { go.disabled = true; go.textContent = 'Enviando a bodega…'; }
