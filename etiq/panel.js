@@ -132,6 +132,25 @@
     var n = root.MCEtiq && root.MCEtiq._paso;
     return n > 0 ? n : 2000;
   }
+  /* b764: motivo real del servidor para mostrarlo (antes «operación no válida» se volvía un texto genérico). */
+  var MOTIVO_TXT = {
+    op_desconocida: 'el servidor no reconoce esta operación',
+    sin_permiso: 'tu usuario no tiene el permiso de impresión remota',
+    entrada_rechazada: 'el servidor rechazó los datos de la solicitud',
+    ov_ajena: 'la orden no existe o está cancelada',
+    nada_que_imprimir: 'la orden no tiene productos para etiquetar'
+  };
+  function motivoDe(r) {
+    if (!r || typeof r !== 'object') return '';
+    if (r.__timeout || r._transport) return '';
+    var e = String(r.error || '').trim();
+    if (!e && r.ok === false && r.code) e = String(r.code).trim();
+    if (!e) return '';
+    var k = e.toLowerCase().replace(/^op desconocida:\s*/, 'op_desconocida');
+    if (MOTIVO_TXT[k]) return MOTIVO_TXT[k];
+    if (/^op desconocida/i.test(e)) return 'el servidor no reconoce esta operación (' + e.replace(/^op desconocida:\s*/i, '') + ')';
+    return e.slice(0, 160);
+  }
   function estadoRes(r) {
     if (!r || typeof r !== 'object' || r.__timeout || r._transport) return 'sin_respuesta';
     var err = String(r.error || '');
@@ -165,11 +184,16 @@
       setTimeout(tick, pasoMs());
     });
   }
-  function marcar(el, st, vivo) {
+  function marcar(el, st, vivo, motivo) {
     if (!el) return;
     el.className = 'etiq-st' + (tone(st) ? ' ' + tone(st) : '');
-    if (vivo) el.innerHTML = '<span class="etiq-spin"></span> ' + esc(texto(st));
-    else el.textContent = texto(st);
+    var t = texto(st);
+    if (motivo && esError(st)) t = 'Error: ' + motivo + '. No se imprimió nada.';
+    if (vivo) el.innerHTML = '<span class="etiq-spin"></span> ' + esc(t);
+    else el.textContent = t;
+  }
+  function esError(st) {
+    return st === 'servicio_no_publicado' || st === 'entrada_rechazada' || st === 'sin_permiso' || st === 'ov_ajena' || st === 'nada_que_imprimir';
   }
   function girar(btn, on, etiqueta) {
     if (!btn) return;
@@ -204,19 +228,26 @@
     return host;
   }
   function despues(st, btn, etiqueta, el, cuentaEl, cuentaExtra) {
+    var motivo = st && typeof st === 'object' ? st.motivo : '';
+    st = String(st);
     girar(btn, false, etiqueta);
-    marcar(el, st);
+    marcar(el, st, false, motivo);
     if (st === 'aceptado_cups') return pedirCuenta(cuentaEl, cuentaExtra);
     return Promise.resolve(null);
   }
+    /* b764: el motivo viaja como propiedad de un objeto envoltorio; en comparaciones === se usa String(st). */
+  function conMotivo(st, motivo) {
+    return { toString: function () { return String(st == null ? '' : st); }, motivo: motivo || '' };
+  }
   function vigilar(r, pintar) {
     var st = estadoRes(r);
+    var motivo = motivoDe(r);
     var jobId = r && r.job && r.job.id;
     if (st === 'en_cola' && uuidOk(jobId)) {
       pintar('en_cola', true);
-      return seguir(jobId, pintar);
+      return seguir(jobId, pintar).then(function (s2) { return conMotivo(s2, ''); });
     }
-    return Promise.resolve(st);
+    return Promise.resolve(conMotivo(st, motivo));
   }
   function toda(cur) {
     if (!ok() || !cur || !cur.orden || cur.orden.is_quote || cur.orden.is_cancelled || !uuidOk(cur.orden.id)) return;
@@ -230,11 +261,13 @@
     marcar(host, 'espera', true);
     var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; marcar(host, 'sin_respuesta'); } }, 90000);
     seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
-      return vigilar(r, function (st, vivo) { marcar(host, st, vivo); });
+      return vigilar(r, function (st, vivo, motivo) { marcar(host, st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
       busy[key] = 0;
-      marcar(host, st);
+      var motivo = st && typeof st === 'object' ? st.motivo : '';
+      st = String(st);
+      marcar(host, st, false, motivo);
       if (st === 'aceptado_cups') pedirCuenta(cuenta, { ov_id: id });
     });
   }
@@ -268,7 +301,7 @@
     seguro(post('etiq_enqueue', { copies: 1, qty_etiqueta: 1, idempotency_key: claves[id], product_id: id }).then(function (r) {
       var err = r && r.error ? String(r.error) : '';
       if (!r || err === 'entrada_rechazada' || err === 'nada_que_imprimir') delete claves[id];
-      return vigilar(r, function (st, vivo) { marcar(stEl, st, vivo); });
+      return vigilar(r, function (st, vivo, motivo) { marcar(stEl, st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
       busy[lock] = 0;
@@ -378,7 +411,7 @@
     marcar(box.querySelector('.etiq-st'), 'espera', true);
     var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; girar(btn, false, 'Imprimir etiquetas remotas'); marcar(box.querySelector('.etiq-st'), 'sin_respuesta'); } }, 90000);
     seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
-      return vigilar(r, function (st, vivo) { marcar(box.querySelector('.etiq-st'), st, vivo); });
+      return vigilar(r, function (st, vivo, motivo) { marcar(box.querySelector('.etiq-st'), st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
       busy[key] = 0;
@@ -512,9 +545,11 @@
       var j = jobs[k++];
       var key = 'tix:' + sel.id + ':' + j.line_id + ':' + j.copies + ':' + j.part + ':' + sel.nonce;
       seguro(post('etiq_enqueue', { ov_id: sel.id, line_id: j.line_id, copies: j.copies, qty_etiqueta: 1, idempotency_key: key }).then(function (r) {
-        return vigilar(r, function (st, vivo) { marcar(host, st, vivo); });
+        return vigilar(r, function (st, vivo, motivo) { marcar(host, st, vivo, motivo); });
       })).then(function (st) {
-        if (st === 'sin_permiso' || st === 'entrada_rechazada' || st === 'servicio_no_publicado' || st === 'ov_ajena' || st === 'nada_que_imprimir' || st === 'sin_respuesta') { marcar(host, st); return; }
+        var motivo = st && typeof st === 'object' ? st.motivo : '';
+        st = String(st);
+        if (st === 'sin_permiso' || st === 'entrada_rechazada' || st === 'servicio_no_publicado' || st === 'ov_ajena' || st === 'nada_que_imprimir' || st === 'sin_respuesta') { marcar(host, st, false, motivo); return; }
         sig();
       });
     }

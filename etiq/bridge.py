@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-763"
+BRIDGE_VERSION = "cups-tt-764"
 
 import io
 import json
@@ -514,18 +514,64 @@ def parse_cups_id(text):
     return match.group(1) if match else ""
 
 
+def _run_ro(run, argv, timeout=15):
+    """Ejecuta un comando de la lista fija de solo lectura. Devuelve (code, texto)."""
+    try:
+        code, out, err = run(argv, timeout)
+    except Exception as exc:
+        return None, "error: " + exc.__class__.__name__
+    text = ((out or "") + "\n" + (err or "")).strip()
+    return code, text
+
+
+def _clip(text, n):
+    text = text or ""
+    if len(text) > n:
+        return text[:n] + "\n[...]"
+    return text
+
+
+def _resumir_lpstat_t(text, queue):
+    """lpstat -t: deja programador, destino por defecto, estado de colas y trabajos pendientes."""
+    keep = []
+    for line in (text or "").splitlines():
+        low = line.lower()
+        if (low.startswith("scheduler") or low.startswith("system default")
+                or queue.lower() in low):
+            keep.append(line.rstrip())
+    return "\n".join(keep[:40])
+
+
+def macos_version():
+    try:
+        import platform
+        v = platform.mac_ver()[0]
+        return v or platform.platform()
+    except Exception:
+        return "?"
+
+
 def cups_diag(queue, run):
-    """lpoptions -p COLA -l, solo lectura. No imprime."""
+    """b764: diagnóstico remoto SOLO LECTURA para el iMac de bodega (Catalina, Python 2.7).
+    Comandos fijos (lpoptions/lpstat); el servidor nunca manda comandos. No imprime nada."""
     if not QUEUE_RX.match(queue or ""):
         return ""
-    try:
-        code, out, err = run(["lpoptions", "-p", queue, "-l"], 15)
-    except Exception:
-        return ""
-    text = ((out or "") + "\n" + (err or "")).strip()
-    if len(text) > 3500:
-        text = text[:3500]
-    return text
+    parts = []
+    parts.append("[puente] " + BRIDGE_VERSION + " | [macos] " + macos_version() + " | [python] " + sys.version.split()[0])
+    code, text = _run_ro(run, ["lpstat", "-p", "-d", "-o"])
+    parts.append("[lpstat -p -d -o] exit " + str(code) + "\n" + _clip(text, 1200))
+    code, text = _run_ro(run, ["lpstat", "-t"])
+    parts.append("[lpstat -t resumido] exit " + str(code) + "\n" + _clip(_resumir_lpstat_t(text, queue), 1500))
+    code, text = _run_ro(run, ["lpstat", "-p", queue, "-l"])
+    qlines = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    parts.append("[cola " + queue + "] exit " + str(code) + "\n" + _clip("\n".join(qlines[:12]), 1200))
+    code, text = _run_ro(run, ["lpstat", "-W", "completed", "-o", queue])
+    done = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    parts.append("[completados " + queue + "] exit " + str(code) + "\n" + _clip("\n".join(done[-10:]), 1200))
+    code, text = _run_ro(run, ["lpoptions", "-p", queue, "-l"])
+    parts.append("[lpoptions -l]\n" + _clip(text, 2500))
+    out = "\n".join(parts)
+    return out[:9000]
 
 
 # b762: en la iMac (b761, 12:21) lp no acepto "-o media=Custom.30x51mm" en la cola Twin Turbo.
@@ -1001,7 +1047,7 @@ def step(transport, queue, run, cfg=None):
         "printer_online": bool(online),
         "cups_queue": queue,
         "bridge_version": BRIDGE_VERSION,
-        "cups_diag": diag[:3500],
+        "cups_diag": diag[:12000],
     }
     transport("heartbeat", beat)
     if not online:
@@ -1021,12 +1067,15 @@ def step(transport, queue, run, cfg=None):
         })
         return {"did": "rejected", "submitted": False, "lp": 0}
     pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw")
+    LAST_LP["text"] = ""
     result = submit(queue, pdf, run, pagesize, slot, title)
+    lp_detail = ("job " + str(job.get("id") or "")[:8] + " | " + BRIDGE_VERSION + "\n" + (LAST_LP["text"] or "(lp no se ejecutó)"))[:1500]
     transport("report", {
         "job_id": job.get("id"),
         "attempt_id": claimed.get("attempt_id"),
         "outcome": result["outcome"],
         "cups_job_id": result.get("cups_job_id") or "",
+        "lp_detail": lp_detail,
     })
     return {
         "did": result["outcome"],
