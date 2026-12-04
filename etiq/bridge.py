@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-769"
+BRIDGE_VERSION = "cups-tt-770"
 
 import io
 import json
@@ -18,6 +18,7 @@ import re
 import ssl
 import struct
 import zlib
+import base64
 import subprocess
 import sys
 import tempfile
@@ -694,6 +695,8 @@ def job_ok(job):
                 return False
             if not u_text(fields.get("sku")):
                 return False
+            if not ticket_page_ok(lab):
+                return False
         else:
             return False
         for key in FORBIDDEN:
@@ -839,7 +842,7 @@ def es_hoja(labels):
 def render_job_pdf(labels, hoja_rot="ccw", clientes_rot=180, clientes_dx=0.0, clientes_dy=0.0, clientes_escala=1.0):
     labs = labels or []
     if es_ticket_bodega(labs):
-        # b769: ticket de bodega por el rollo izquierdo, misma pagina y giro que la hoja.
+        # b770: ticket de bodega = pagina MCLbl.bodega (PDF/PNG), misma pagina y giro que la hoja.
         slot = "Left"
         lab0 = labs[0] if isinstance(labs[0], dict) else {}
         roll = str(lab0.get("twin_turbo_roll") or "")
@@ -1238,313 +1241,810 @@ def render_hoja_cups(labels, logo=None, rot="ccw"):
 
 
 
-# --- b769: ticket de bodega 57x102 (horizontal 102x57), perfil "ticket_bodega".
-# Misma pagina del PPD w167h288, mismo rollo izquierdo y mismo giro HOJA_ROT que la hoja de destino.
-# Campos = los del generador «Etiqueta bodega» del portal (MCLbl.datos/bodega): nombre, foto, sku,
-# barcode, linea, proveedor (nombre del proveedor), cod_prov (vendor_item_code), cat_contable. ---
+# --- b770: ticket de bodega = pagina de MCLbl.bodega (PDF o PNG 102x57) colocada
+# en la hoja w167h288 con el mismo giro HOJA_ROT y el mismo centrado en el
+# ImageableArea que la hoja de destino. El puente no redibuja el ticket.
 import base64 as _b64
 
-TICKET_LOGO_PNG = _b64.b64decode(
-    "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"
-)
+MAX_TICKET_PAGE = 3000000
+TICKET_W_PT = 102.0 * HD_PT
+TICKET_H_PT = 57.0 * HD_PT
+TICKET_PT_TOL = 2.0
 
 
-def _tb_num(v):
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return 0.0
+def _byte(data, i):
+    if i < 0 or i >= len(data):
+        return -1
+    c = data[i]
+    return c if isinstance(c, int) else ord(c)
 
 
-def es_ticket_bodega(labels):
-    labs = labels or []
-    if not labs:
-        return False
-    for lab in labs:
-        if not isinstance(lab, dict) or str(lab.get("profile") or "").lower() != "ticket_bodega":
-            return False
-    return True
-
-
-def _tb_wrap(text, size, bold, max_w, max_lines):
-    t = u_text(text).strip()
-    if not t:
-        return []
-    lines = split_text(t, size, bold, max_w)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-    return lines
-
-
-def _tb_fit(text, bold, max_size, min_size, max_w, max_lines, one_line_first=False):
-    """Si one_line_first: intenta primero una sola linea bajando el tamano hasta ~75 % del maximo."""
-    if one_line_first:
-        size = max_size
-        floor = max(min_size, max_size * 0.75)
-        while size >= floor:
-            if width_mm(u_text(text).strip(), size, bold) <= max_w + 0.05:
-                return size, [u_text(text).strip()]
-            size = round(size - 0.25, 2)
-    size = max_size
-    while size > min_size:
-        lines = _tb_wrap(text, size, bold, max_w, 99)
-        if len(lines) <= max_lines and all(width_mm(l, size, bold) <= max_w + 0.05 for l in lines):
-            return size, lines
-        size = round(size - 0.25, 2)
-    return min_size, _tb_wrap(text, min_size, bold, max_w, max_lines)
-
-
-def _tb_text_box(c, text, x0, y0, x1, y1, bold, max_size, min_size, align="center", max_lines=1):
-    """Texto centrado verticalmente dentro de la caja (mm desde arriba-izquierda)."""
-    if not u_text(text).strip():
-        return
-    size, lines = _tb_fit(text, bold, max_size, min_size, x1 - x0, max_lines, one_line_first=(max_lines > 1 and align == "center"))
-    lh = size * 1.15 / HD_PT
-    total = len(lines) * lh
-    top = y0 + ((y1 - y0) - total) / 2.0
-    for i, l in enumerate(lines):
-        base = top + i * lh + size * 0.80 / HD_PT
-        if align == "center":
-            c.text(l, (x0 + x1) / 2.0, base, size, bold, (0, 0, 0), "center")
-        elif align == "right":
-            c.text(l, x1, base, size, bold, (0, 0, 0), "right")
-        else:
-            c.text(l, x0, base, size, bold, (0, 0, 0))
-
-
-def _tb_rect(c, x0, y0, x1, y1, lw_pt):
-    c.line(x0, y0, x1, y0, (0, 0, 0), lw_pt)
-    c.line(x1, y0, x1, y1, (0, 0, 0), lw_pt)
-    c.line(x1, y1, x0, y1, (0, 0, 0), lw_pt)
-    c.line(x0, y1, x0, y0, (0, 0, 0), lw_pt)
-
-
-def _tb_fill(c, x, y, w, h):
-    c.ops.append(b"0 0 0 rg %.3f %.3f %.3f %.3f re f" % (x * HD_PT, (HD_H - y - h) * HD_PT, w * HD_PT, h * HD_PT))
-
-
-def _tb_code128(c, text, x0, y0, w, h):
-    codes = code128_codes(text)
-    pats = [_PAT[v] for v in codes]
-    mods = 0
-    for p in pats:
-        for ch in p:
-            mods += int(ch)
-    quiet = 10
-    module = w / float(mods + 2 * quiet)
-    x = x0 + quiet * module
-    for p in pats:
-        black = True
-        for ch in p:
-            ww = int(ch) * module
-            if black and ww > 0:
-                _tb_fill(c, x, y0, ww + 0.005, h)
-            x += ww
-            black = not black
-    return module
-
-
-def _tb_qr(c, rows, x0, y0, size):
-    rows = [u_text(r).strip() for r in (rows or []) if u_text(r).strip()]
-    if not rows:
-        return
-    n = len(rows)
-    quiet = 2
-    m = size / float(n + 2 * quiet)
-    for j, r in enumerate(rows):
-        i = 0
-        while i < len(r):
-            if r[i] == "1":
-                k = i
-                while k < len(r) and r[k] == "1":
-                    k += 1
-                _tb_fill(c, x0 + (quiet + i) * m, y0 + (quiet + j) * m, (k - i) * m, m + 0.01)
-                i = k
-            else:
-                i += 1
-
-
-def _tb_png_ok(data):
-    return bool(data) and data[:8] == b"\x89PNG\r\n\x1a\n"
-
-
-def _tb_decode_b64(s):
+def ticket_b64_decode(s):
     s = u_text(s).strip()
     if not s:
         return None
-    if "," in s[:64] and s.startswith("data:"):
+    if s.startswith("data:") and "," in s[:96]:
         s = s.split(",", 1)[1]
+    s = "".join(s.split())
     try:
         data = _b64.b64decode(s)
     except Exception:
         return None
-    return data if _tb_png_ok(data) else None
+    if not data or len(data) > MAX_TICKET_PAGE:
+        return None
+    return data
 
 
-def draw_ticket_bodega(c, d, images):
-    K = (0, 0, 0)
-    _tb_text_box(c, d.get("nombre"), 2.0, 1.0, 100.0, 8.3, True, 17, 8, "center", 2)
-    top, bot = 8.8, 50.2
-    # foto a la izquierda, en recuadro
-    fx0, fx1 = 2.0, 31.5
-    _tb_rect(c, fx0, top, fx1, bot, 0.8)
-    foto = images.get("foto")
-    if foto:
-        fw, fh = foto[0], foto[1]
-        iw, ih = fx1 - fx0 - 2.0, bot - top - 2.0
-        s = min(iw / float(fw), ih / float(fh))
-        ww, hh = fw * s, fh * s
-        cx, cy = (fx0 + fx1) / 2.0, (top + bot) / 2.0
-        c.ops.append(b"q %.3f 0 0 %.3f %.3f %.3f cm /ImF Do Q" % (
-            ww * HD_PT, hh * HD_PT, (cx - ww / 2.0) * HD_PT, (HD_H - cy - hh / 2.0) * HD_PT))
-    # centro: logo hexagonal, CANTIDAD, recuadro, MCOR, barras, texto
-    cx0, cx1 = 33.5, 69.0
-    ccx = (cx0 + cx1) / 2.0
-    logo = images.get("logo")
-    if logo:
-        lw, lh = logo[0], logo[1]
-        lh_mm = 9.0
-        lw_mm = lh_mm * lw / float(lh)
-        c.ops.append(b"q %.3f 0 0 %.3f %.3f %.3f cm /ImL Do Q" % (
-            lw_mm * HD_PT, lh_mm * HD_PT, (ccx - lw_mm / 2.0) * HD_PT, (HD_H - (top + 0.3) - lh_mm) * HD_PT))
-    _tb_text_box(c, u"CANTIDAD", cx0, top + 9.6, cx1, top + 12.6, False, 8.5, 6)
-    _tb_rect(c, cx0 + 1.5, top + 13.0, cx1 - 1.5, top + 23.5, 0.8)
-    _tb_text_box(c, d.get("sku"), cx0, top + 24.0, cx1, top + 30.6, True, 17, 9)
-    # Igual que el ticket de Clientes y la foto de EFCH: el código de barras y el texto debajo son el SKU (MCOR…), no el EAN.
-    bc = u_text(d.get("sku")).strip()
-    if bc:
-        _tb_code128(c, bc, cx0, top + 31.0, cx1 - cx0, 6.8)
-        _tb_text_box(c, bc, cx0, top + 38.0, cx1, bot, False, 7, 5)
-    # derecha arriba: marca (nombre corto, p.ej. GLOINSER) y debajo el codigo del proveedor (p.ej. GG1279675). Nunca la razon social.
-    rx0, rx1 = 71.0, 100.0
-    y = top + 0.3
-    _tb_text_box(c, d.get("marca"), rx0, y, rx1, y + 5.6, True, 12, 7, "center", 2)
-    _tb_text_box(c, d.get("cod_prov"), rx0, y + 5.8, rx1, y + 10.6, False, 12, 7)
-    qr_rows = d.get("qr")
-    if isinstance(qr_rows, (list, tuple)) and qr_rows:
-        qs = 22.0
-        _tb_qr(c, qr_rows, (rx0 + rx1) / 2.0 - qs / 2.0, bot - qs - 0.3, qs)
-    # abajo: como la foto de EFCH: categoria con prefijo a la izquierda, subcategoria (codigo contable) con prefijo a la derecha
-    _tb_text_box(c, d.get("cat_contable"), 2.0, 51.0, 51.0, 56.2, False, 9.5, 6, "left")
-    _tb_text_box(c, d.get("codigo_contable"), 51.0, 51.0, 100.0, 56.2, False, 9.5, 6, "right")
+def ticket_kind(data):
+    if data and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data and data[:5] == b"%PDF-":
+        return "pdf"
+    return None
 
 
-def _tb_image_obj(add, png, solid_black=False):
-    w, h, rgb, alpha = png_rgba(png)
-    if solid_black:
-        rgb = rgb_solid_black(rgb)
+def ticket_page_bytes(lab):
+    lab = lab or {}
+    kind_hint = u_text(lab.get("page_kind") or "").strip().lower()
+    raw = None
+    if lab.get("page_b64"):
+        raw = ticket_b64_decode(lab.get("page_b64"))
+    elif lab.get("pdf_b64"):
+        raw = ticket_b64_decode(lab.get("pdf_b64"))
+        if kind_hint == "":
+            kind_hint = "pdf"
+    elif lab.get("png_b64"):
+        raw = ticket_b64_decode(lab.get("png_b64"))
+        if kind_hint == "":
+            kind_hint = "png"
+    if not raw:
+        return None, None
+    kind = ticket_kind(raw)
+    if not kind:
+        return None, None
+    if kind_hint in ("pdf", "png") and kind != kind_hint:
+        return None, None
+    return raw, kind
+
+
+def _png_ihdr(data):
+    if not data or data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) < 24:
+        return None
+    try:
+        w, h = struct.unpack(">II", data[16:24])
+    except Exception:
+        return None
+    if w < 1 or h < 1 or w > 4096 or h > 4096:
+        return None
+    return w, h
+
+
+def png_page_ok(data):
+    wh = _png_ihdr(data)
+    if not wh:
+        return False
+    w, h = wh
+    if min(w, h) < 200:
+        return False
+    ratio = (float(w) / float(h)) if h else 0.0
+    want = 102.0 / 57.0
+    return abs(ratio - want) / want <= 0.02
+
+
+def pdf_page_size_ok(w, h):
+    try:
+        w = float(w)
+        h = float(h)
+    except (TypeError, ValueError):
+        return False
+    return abs(w - TICKET_W_PT) <= TICKET_PT_TOL and abs(h - TICKET_H_PT) <= TICKET_PT_TOL
+
+
+def ticket_page_ok(lab):
+    data, kind = ticket_page_bytes(lab)
+    if not data or kind not in ("pdf", "png"):
+        return False
+    if kind == "png":
+        return png_page_ok(data)
+    try:
+        info = pdf_page_info(data)
+    except Exception:
+        return False
+    if not info or int(info.get("pages") or 0) != 1:
+        return False
+    return pdf_page_size_ok(info["w"], info["h"])
+
+
+# --- parser minimo de PDF 1.3/1.4 (jsPDF): sin cifrado ni object streams. ---
+
+def _skip(data, i):
+    n = len(data)
+    while i < n:
+        b = _byte(data, i)
+        if b in (0, 9, 10, 12, 13, 32):
+            i += 1
+            continue
+        if b == 37:
+            i += 1
+            while i < n and _byte(data, i) not in (10, 13):
+                i += 1
+            continue
+        break
+    return i
+
+
+def _parse_name(data, i):
+    i += 1
+    buf = []
+    n = len(data)
+    while i < n:
+        b = _byte(data, i)
+        if b < 0 or b in (0, 9, 10, 12, 13, 32) or chr(b) in "[]()<>{}/%":
+            break
+        if b == 35 and i + 2 < n:
+            try:
+                buf.append(int(data[i + 1:i + 3], 16))
+                i += 3
+                continue
+            except Exception:
+                pass
+        buf.append(b)
+        i += 1
+    if sys.version_info[0] >= 3:
+        name = bytes(buf).decode("latin1")
+    else:
+        name = b"".join(chr(x) for x in buf)
+    return "/" + name, i
+
+
+def _parse_literal_string(data, i):
+    i += 1
+    depth = 1
+    out = []
+    n = len(data)
+    while i < n and depth:
+        b = _byte(data, i)
+        if b == 92:
+            i += 1
+            if i >= n:
+                break
+            c = _byte(data, i)
+            esc = {110: 10, 114: 13, 116: 9, 98: 8, 102: 12, 40: 40, 41: 41, 92: 92}
+            if c in esc:
+                out.append(esc[c])
+                i += 1
+            elif 48 <= c <= 57:
+                octv = []
+                while i < n and len(octv) < 3 and 48 <= _byte(data, i) <= 57:
+                    octv.append(chr(_byte(data, i)))
+                    i += 1
+                out.append(int("".join(octv), 8) & 255)
+            elif c in (10, 13):
+                if c == 13 and i + 1 < n and _byte(data, i + 1) == 10:
+                    i += 1
+                i += 1
+            else:
+                out.append(c)
+                i += 1
+            continue
+        if b == 40:
+            depth += 1
+            out.append(b)
+            i += 1
+            continue
+        if b == 41:
+            depth -= 1
+            if depth:
+                out.append(b)
+            i += 1
+            continue
+        out.append(b)
+        i += 1
+    if sys.version_info[0] >= 3:
+        return bytes(out), i
+    return b"".join(chr(x) for x in out), i
+
+
+def _parse_hex_string(data, i):
+    i += 1
+    hexd = []
+    n = len(data)
+    while i < n:
+        b = _byte(data, i)
+        if b == 62:
+            i += 1
+            break
+        if b in (0, 9, 10, 12, 13, 32):
+            i += 1
+            continue
+        hexd.append(chr(b))
+        i += 1
+    if len(hexd) % 2:
+        hexd.append("0")
+    try:
+        return _b64.b16decode("".join(hexd).upper()), i
+    except Exception:
+        return b"", i
+
+
+def _parse_number(data, i):
+    j = i
+    n = len(data)
+    if i < n and _byte(data, i) in (43, 45):
+        i += 1
+    saw_dot = False
+    while i < n:
+        b = _byte(data, i)
+        if 48 <= b <= 57:
+            i += 1
+            continue
+        if b == 46 and not saw_dot:
+            saw_dot = True
+            i += 1
+            continue
+        break
+    raw = data[j:i]
+    if sys.version_info[0] >= 3:
+        txt = raw.decode("latin1")
+    else:
+        txt = raw
+    if saw_dot or "." in txt:
+        return float(txt), i
+    return int(txt), i
+
+
+def _parse_value(data, i, depth=0):
+    if depth > 40:
+        raise ValueError("pdf anidado")
+    i = _skip(data, i)
+    b = _byte(data, i)
+    if b < 0:
+        raise ValueError("pdf cortado")
+    if b == 47:
+        return _parse_name(data, i)
+    if b == 40:
+        s, i = _parse_literal_string(data, i)
+        return ("s", s), i
+    if b == 60 and _byte(data, i + 1) == 60:
+        return _parse_dict(data, i, depth + 1)
+    if b == 60:
+        s, i = _parse_hex_string(data, i)
+        return ("s", s), i
+    if b == 91:
+        return _parse_array(data, i, depth + 1)
+    if b in (43, 45, 46) or 48 <= b <= 57:
+        start = i
+        num, i = _parse_number(data, i)
+        j = _skip(data, i)
+        if 48 <= _byte(data, j) <= 57 or _byte(data, j) in (43, 45):
+            num2, k = _parse_number(data, j)
+            k2 = _skip(data, k)
+            if data[k2:k2 + 1] == b"R":
+                return ("r", int(num), int(num2)), k2 + 1
+        return num, i
+    # keyword
+    j = i
+    n = len(data)
+    while i < n:
+        c = _byte(data, i)
+        if c < 0 or c in (0, 9, 10, 12, 13, 32) or chr(c) in "[]()<>{}/%":
+            break
+        i += 1
+    word = data[j:i]
+    if word == b"true":
+        return True, i
+    if word == b"false":
+        return False, i
+    if word == b"null":
+        return None, i
+    raise ValueError("token pdf: %r" % word)
+
+
+def _parse_array(data, i, depth):
+    i = _skip(data, i + 1)
+    arr = []
+    while _byte(data, i) != 93:
+        if _byte(data, i) < 0:
+            raise ValueError("array pdf")
+        v, i = _parse_value(data, i, depth + 1)
+        arr.append(v)
+        i = _skip(data, i)
+    return arr, i + 1
+
+
+def _parse_dict(data, i, depth):
+    i = _skip(data, i + 2)
+    pairs = []
+    raw_start = i
+    while not (data[i:i + 2] == b">>"):
+        if _byte(data, i) < 0:
+            raise ValueError("dict pdf")
+        k, i = _parse_value(data, i, depth + 1)
+        v, i = _parse_value(data, i, depth + 1)
+        pairs.append((k, v))
+        i = _skip(data, i)
+    return ("d", pairs), i + 2
+
+
+def _dict_get(d, key):
+    if not (isinstance(d, tuple) and d and d[0] == "d"):
+        return None
+    for k, v in d[1]:
+        if k == key:
+            return v
+    return None
+
+
+def _as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return v
+    return [v]
+
+
+def _resolve(objs, v, seen=None):
+    if isinstance(v, tuple) and v and v[0] == "r":
+        if seen is None:
+            seen = set()
+        n = v[1]
+        if n in seen:
+            return None
+        seen.add(n)
+        obj = objs.get(n)
+        if obj is None:
+            return None
+        return _resolve(objs, obj.get("value"), seen)
+    return v
+
+
+def pdf_parse_objects(data):
+    if not data or data[:5] != b"%PDF-":
+        raise ValueError("no es PDF")
+    if b"/Encrypt" in data[: data.find(b"startxref") if b"startxref" in data else len(data)]:
+        # heuristica: /Encrypt en el trailer o catalogo
+        tail = data[-8000:] if len(data) > 8000 else data
+        if b"/Encrypt" in tail:
+            raise ValueError("pdf cifrado")
+    if b"/Type /ObjStm" in data or b"/Type/ObjStm" in data:
+        raise ValueError("pdf con object streams")
+    objs = {}
+    i = 0
+    n = len(data)
+    rx = re.compile(br"(\d+)\s+(\d+)\s+obj\b")
+    while i < n:
+        m = rx.search(data, i)
+        if not m:
+            break
+        num = int(m.group(1))
+        i = m.end()
+        val, j = _parse_value(data, i)
+        j = _skip(data, j)
+        stream = None
+        raw_head = data[i:j]
+        if data[j:j + 6] == b"stream":
+            j += 6
+            if data[j:j + 1] == b"\r":
+                j += 1
+            if data[j:j + 1] == b"\n":
+                j += 1
+            length = _dict_get(val, "/Length")
+            if isinstance(length, tuple) and length and length[0] == "r":
+                other = objs.get(length[1])
+                length = other.get("value") if other else None
+            if not isinstance(length, int):
+                end = data.find(b"endstream", j)
+                if end < 0:
+                    raise ValueError("stream sin fin")
+                stream = data[j:end]
+                # recortar CR/LF final del stream
+                if stream.endswith(b"\r\n"):
+                    stream = stream[:-2]
+                elif stream.endswith(b"\n") or stream.endswith(b"\r"):
+                    stream = stream[:-1]
+                j = end
+            else:
+                stream = data[j:j + length]
+                j = j + length
+            j = _skip(data, j)
+            if data[j:j + 9] != b"endstream":
+                # algunos dejan un salto extra
+                j2 = data.find(b"endstream", j)
+                if j2 < 0:
+                    raise ValueError("endstream")
+                j = j2
+            j += 9
+            j = _skip(data, j)
+        if data[j:j + 6] != b"endobj":
+            j2 = data.find(b"endobj", j)
+            if j2 < 0:
+                raise ValueError("endobj")
+            j = j2
+        objs[num] = {"value": val, "stream": stream, "raw_head": raw_head}
+        i = j + 6
+    return objs
+
+
+def _walk_refs(v, out, objs, seen):
+    if isinstance(v, tuple) and v and v[0] == "r":
+        n = v[1]
+        if n in seen or n not in objs:
+            return
+        seen.add(n)
+        out.add(n)
+        obj = objs[n]
+        _walk_refs(obj.get("value"), out, objs, seen)
+        return
+    if isinstance(v, list):
+        for x in v:
+            _walk_refs(x, out, objs, seen)
+        return
+    if isinstance(v, tuple) and v and v[0] == "d":
+        for _k, x in v[1]:
+            _walk_refs(x, out, objs, seen)
+
+
+def _page_type(v):
+    t = _dict_get(v, "/Type") if (isinstance(v, tuple) and v and v[0] == "d") else None
+    return t
+
+
+def _find_pages(objs):
+    pages = []
+    for n, obj in objs.items():
+        val = obj.get("value")
+        if _page_type(val) == "/Page":
+            pages.append(n)
+    return pages
+
+
+def _box(objs, page_val, inherit):
+    box = _dict_get(page_val, "/MediaBox")
+    if box is None:
+        box = inherit
+    box = _resolve(objs, box)
+    if not (isinstance(box, list) and len(box) == 4):
+        raise ValueError("MediaBox")
+    return [float(x) for x in box]
+
+
+def _content_bytes(objs, page_val):
+    contents = _dict_get(page_val, "/Contents")
+    if isinstance(contents, tuple) and contents and contents[0] == "r":
+        items = [contents]
+    else:
+        items = _as_list(contents)
+    streams = []
+    for it in items:
+        if isinstance(it, tuple) and it and it[0] == "r":
+            obj = objs.get(it[1])
+        else:
+            obj = None
+        if not obj or obj.get("stream") is None:
+            raise ValueError("Contents")
+        streams.append(obj)
+    if len(streams) == 1:
+        return streams[0]["stream"], streams[0]["value"]
+    # concatenar (solo Flate o sin filtro)
+    parts = []
+    for obj in streams:
+        data = obj["stream"]
+        filt = _resolve(objs, _dict_get(obj["value"], "/Filter"))
+        names = []
+        if filt is None:
+            names = []
+        elif isinstance(filt, list):
+            names = filt
+        else:
+            names = [filt]
+        for f in names:
+            if f != "/FlateDecode":
+                raise ValueError("filtro pdf")
+            data = zlib.decompress(data)
+        parts.append(data)
+    merged = b"\n".join(parts)
+    return merged, ("d", [("/Length", len(merged))])
+
+
+def pdf_page_info(data):
+    objs = pdf_parse_objects(data)
+    pages = _find_pages(objs)
+    if not pages:
+        raise ValueError("sin paginas")
+    n = pages[0]
+    box = _box(objs, objs[n]["value"], None)
+    w = abs(box[2] - box[0])
+    h = abs(box[3] - box[1])
+    return {"pages": len(pages), "w": w, "h": h, "box": box}
+
+
+def _remap_head(head, mapping):
+    def repl(m):
+        n = int(m.group(1))
+        g = int(m.group(2))
+        if n in mapping:
+            return ("%d %d R" % (mapping[n], g)).encode("ascii")
+        return m.group(0)
+    return re.sub(br"\b(\d+)\s+(\d+)\s+R\b", repl, head)
+
+
+def _serialize_stream_obj(head, stream):
+    # head ya incluye el dict; nos aseguramos de Length
+    if stream is None:
+        return head
+    return head + b"\nstream\n" + stream + b"\nendstream"
+
+
+def _form_from_pdf(data, add, put, objects):
+    objs = pdf_parse_objects(data)
+    pages = _find_pages(objs)
+    if len(pages) != 1:
+        raise ValueError("el ticket debe ser un PDF de una pagina")
+    page_val = objs[pages[0]]["value"]
+    box = _box(objs, page_val, None)
+    w = abs(box[2] - box[0])
+    h = abs(box[3] - box[1])
+    if not pdf_page_size_ok(w, h):
+        raise ValueError("el ticket no mide 102x57 mm")
+    resources = _dict_get(page_val, "/Resources")
+    stream, stream_dict = _content_bytes(objs, page_val)
+    needed = set()
+    seen = set()
+    _walk_refs(resources, needed, objs, seen)
+    # no incluir la pagina ni Contents originales (el stream va en el Form)
+    mapping = {}
+    for n in sorted(needed):
+        mapping[n] = add(b"<<>>")
+    for n in sorted(needed):
+        obj = objs[n]
+        head = _remap_head(obj["raw_head"], mapping)
+        put(mapping[n], _serialize_stream_obj(head, obj.get("stream")))
+    # Resources en el form: si es ref, ya esta en mapping; si es dict, remapeamos refs en una serializacion simple
+    if isinstance(resources, tuple) and resources and resources[0] == "r":
+        res_part = b"/Resources %d 0 R" % mapping[resources[1]]
+    else:
+        # extraer /Resources ... del raw_head de la pagina y remapear
+        res_part = _extract_resources_raw(objs[pages[0]]["raw_head"])
+        if res_part:
+            res_part = _remap_head(res_part, mapping)
+        else:
+            res_part = b"/Resources << >>"
+    filt_part = b""
+    filt = _dict_get(stream_dict, "/Filter")
+    if filt is not None:
+        # copiar Filter y DecodeParms crudos del stream original si es un solo stream
+        src_head = None
+        contents = _dict_get(page_val, "/Contents")
+        if isinstance(contents, tuple) and contents and contents[0] == "r":
+            src_head = objs[contents[1]]["raw_head"]
+            for key in (b"/Filter", b"/DecodeParms"):
+                chunk = _extract_key_raw(src_head, key)
+                if chunk:
+                    filt_part += b" " + _remap_head(chunk, mapping)
+        elif filt == "/FlateDecode":
+            filt_part += b" /Filter /FlateDecode"
+    form_head = (
+        b"<< /Type /XObject /Subtype /Form /BBox [%.5f %.5f %.5f %.5f] %s /Length %d%s >>"
+        % (box[0], box[1], box[2], box[3], res_part, len(stream), filt_part)
+    )
+    form_id = add(_serialize_stream_obj(form_head, stream))
+    return form_id, box
+
+
+def _extract_key_raw(head, key):
+    """Devuelve ' /Key value' crudo (value = nombre, ref, dict o array). key es bytes que empieza por /."""
+    i = head.find(key)
+    if i < 0:
+        return b""
+    # no coger un prefijo de otro nombre: el char anterior no debe ser parte de nombre
+    if i > 0:
+        prev = _byte(head, i - 1)
+        if prev not in (0, 9, 10, 12, 13, 32) and chr(prev) not in "[]<>{}":
+            # buscar siguiente
+            j = i + 1
+            found = -1
+            while True:
+                j = head.find(key, j)
+                if j < 0:
+                    return b""
+                prev = _byte(head, j - 1) if j else 32
+                if prev in (0, 9, 10, 12, 13, 32) or chr(prev) in "[]<>{}":
+                    found = j
+                    break
+                j += 1
+            i = found
+    klen = len(key)
+    start = i
+    i = _skip(head, i + klen)
+    if head[i:i + 2] == b"<<":
+        i = _match_dict(head, i) 
+    elif head[i:i + 1] == b"[":
+        i = _match_array(head, i)
+    else:
+        # name, number, ref, string
+        try:
+            _v, i = _parse_value(head, i)
+        except Exception:
+            return b""
+    return head[start:i]
+
+
+def _extract_resources_raw(head):
+    chunk = _extract_key_raw(head, b"/Resources")
+    return chunk if chunk else b""
+
+
+def _match_dict(data, i):
+    if data[i:i + 2] != b"<<":
+        raise ValueError("dict")
+    i += 2
+    depth = 1
+    n = len(data)
+    while i < n and depth:
+        if data[i:i + 2] == b"<<":
+            depth += 1
+            i += 2
+            continue
+        if data[i:i + 2] == b">>":
+            depth -= 1
+            i += 2
+            continue
+        b = _byte(data, i)
+        if b == 40:
+            _s, i = _parse_literal_string(data, i)
+            continue
+        if b == 60 and data[i:i + 2] != b"<<":
+            _s, i = _parse_hex_string(data, i)
+            continue
+        i += 1
+    return i
+
+
+def _match_array(data, i):
+    if data[i:i + 1] != b"[":
+        raise ValueError("array")
+    i += 1
+    depth = 1
+    n = len(data)
+    while i < n and depth:
+        b = _byte(data, i)
+        if b == 91:
+            depth += 1
+            i += 1
+            continue
+        if b == 93:
+            depth -= 1
+            i += 1
+            continue
+        if b == 40:
+            _s, i = _parse_literal_string(data, i)
+            continue
+        if b == 60 and data[i:i + 2] == b"<<":
+            i = _match_dict(data, i)
+            continue
+        if b == 60:
+            _s, i = _parse_hex_string(data, i)
+            continue
+        i += 1
+    return i
+
+
+def _png_xobject(data, add, name=b"Im1"):
+    w, h, rgb, alpha = png_rgba(data)
     zr = zlib.compress(rgb, 9)
-    za = zlib.compress(alpha, 9)
-    sm = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n" % (w, h, len(za)) + za + b"\nendstream")
-    im = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R /Length %d >>\nstream\n" % (w, h, sm, len(zr)) + zr + b"\nendstream")
-    return im, (w, h)
+    solid = True
+    if alpha:
+        # ¿todo opaco?
+        if sys.version_info[0] >= 3:
+            solid = all(x == 255 for x in alpha)
+        else:
+            solid = all(ord(x) == 255 for x in alpha)
+    smask_id = None
+    if not solid:
+        za = zlib.compress(alpha, 9)
+        smask_id = add(
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n"
+            % (w, h, len(za)) + za + b"\nendstream"
+        )
+    if smask_id:
+        img_id = add(
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R /Length %d >>\nstream\n"
+            % (w, h, smask_id, len(zr)) + zr + b"\nendstream"
+        )
+    else:
+        img_id = add(
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n"
+            % (w, h, len(zr)) + zr + b"\nendstream"
+        )
+    return img_id, w, h
 
 
-def build_ticket_pdf(contents, images_png, rotate_cm):
+def build_passthrough_pdf(pages, rotate_cm):
     objects = []
 
     def add(blob):
         objects.append(blob)
         return len(objects)
-    fr = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-    fb = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
-    xo = []
-    for name, png in images_png:
-        if not png:
-            continue
-        try:
-            oid, _dims = _tb_image_obj(add, png, solid_black=(name == "ImL"))
-        except Exception:
-            continue
-        xo.append(b"/%s %d 0 R" % (name.encode("ascii"), oid))
-    xobj = b" /XObject << " + b" ".join(xo) + b" >>" if xo else b""
+
+    def put(i, blob):
+        objects[i - 1] = blob
+
     page_ids = []
-    for blob in contents:
-        if rotate_cm:
-            blob = rotate_cm + b"\n" + blob
-        cid = add(b"<< /Length %d >>\nstream\n" % len(blob) + blob + b"\nendstream")
-        page = (b"<< /Type /Page /Parent 0 0 R /MediaBox [0 0 167.00 288.00] /Resources << /Font << /FR %d 0 R /FB %d 0 R >>%s >> /Contents %d 0 R >>"
-                % (fr, fb, xobj, cid))
-        page_ids.append(add(page))
+    for data, kind in pages:
+        if kind == "png":
+            img_id, _iw, _ih = _png_xobject(data, add)
+            body = rotate_cm + b"\nq %.5f 0 0 %.5f 0 0 cm /Im1 Do Q\nQ" % (TICKET_W_PT, TICKET_H_PT)
+            cid = add(b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream")
+            page = (
+                b"<< /Type /Page /Parent 0 0 R /MediaBox [0 0 167.00 288.00] /Resources << /XObject << /Im1 %d 0 R >> >> /Contents %d 0 R >>"
+                % (img_id, cid)
+            )
+            page_ids.append(add(page))
+        elif kind == "pdf":
+            form_id, box = _form_from_pdf(data, add, put, objects)
+            fw = abs(box[2] - box[0]) or TICKET_W_PT
+            fh = abs(box[3] - box[1]) or TICKET_H_PT
+            sx = TICKET_W_PT / fw
+            sy = TICKET_H_PT / fh
+            # si el MediaBox no empieza en 0,0, trasladar
+            tx = -box[0] * sx
+            ty = -box[1] * sy
+            body = rotate_cm + b"\nq %.5f 0 0 %.5f %.5f %.5f cm /Fm1 Do Q\nQ" % (sx, sy, tx, ty)
+            cid = add(b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream")
+            page = (
+                b"<< /Type /Page /Parent 0 0 R /MediaBox [0 0 167.00 288.00] /Resources << /XObject << /Fm1 %d 0 R >> >> /Contents %d 0 R >>"
+                % (form_id, cid)
+            )
+            page_ids.append(add(page))
+        else:
+            raise ValueError("tipo de pagina")
     pages_id = add(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), b" ".join(b"%d 0 R" % i for i in page_ids)))
-    objects = [o.replace(b"/Parent 0 0 R", b"/Parent %d 0 R" % pages_id, 1) if o.startswith(b"<< /Type /Page ") else o for o in objects]
+    objects = [
+        o.replace(b"/Parent 0 0 R", b"/Parent %d 0 R" % pages_id, 1) if o.startswith(b"<< /Type /Page ") else o
+        for o in objects
+    ]
     cat = add(b"<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
     out = [b"%PDF-1.4\n"]
-    pos = len(out[0])
-    for i, o in enumerate(objects, start=1):
-        rec = b"%d 0 obj\n" % i + o + b"\nendobj\n"
-        offsets_placeholder = None
-        out.append(rec)
-    # xref
     offsets = []
     pos = len(out[0])
-    for rec in out[1:]:
+    recs = []
+    for i, o in enumerate(objects, start=1):
+        rec = b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        recs.append(rec)
         offsets.append(pos)
         pos += len(rec)
+        out.append(rec)
+    xref = pos
     out.append(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
     for off in offsets:
         out.append(b"%010d 00000 n \n" % off)
-    out.append(b"trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, cat, pos))
+    out.append(b"trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, cat, xref))
     return b"".join(out)
 
 
+def es_ticket_bodega(labels):
+    if not labels:
+        return False
+    for lab in labels:
+        if not isinstance(lab, dict) or str(lab.get("profile") or "").lower() != "ticket_bodega":
+            return False
+    return True
+
+
 def render_ticket_bodega_cups(labels, rot="ccw"):
-    logo = TICKET_LOGO_PNG
-    contents = []
-    foto = None
-    for lab in labels or [{}]:
-        fields = (lab or {}).get("fields") or {}
-        if foto is None:
-            foto = _tb_decode_b64(fields.get("foto_png"))
-        images = {"logo": None, "foto": None}
-        try:
-            lw, lh = png_rgba(logo)[:2]
-            images["logo"] = (lw, lh)
-        except Exception:
-            logo = None
-        if foto:
-            try:
-                fw, fh = png_rgba(foto)[:2]
-                images["foto"] = (fw, fh)
-            except Exception:
-                foto = None
-        c = Canvas()
-        draw_ticket_bodega(c, fields, images)
-        contents.append(b"\n".join(c.ops) + b"\nQ")
     if rot not in ("ccw", "cw"):
         rot = "ccw"
-    return build_ticket_pdf(contents, [("ImL", logo), ("ImF", foto)], cups_rotation_cm(rot))
+    pages = []
+    for lab in labels or []:
+        data, kind = ticket_page_bytes(lab)
+        if not data or kind not in ("pdf", "png"):
+            raise ValueError("ticket_bodega sin PDF/PNG 102x57")
+        if not ticket_page_ok(lab):
+            raise ValueError("ticket_bodega: pagina invalida")
+        pages.append((data, kind))
+    if not pages:
+        raise ValueError("ticket_bodega sin etiquetas")
+    return build_passthrough_pdf(pages, cups_rotation_cm(rot))
 
 
 LAST_LP = {"text": ""}

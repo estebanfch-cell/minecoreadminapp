@@ -1,4 +1,4 @@
-/* b769: «Imprimir ticket de bodega» 57×102 (rollo izquierdo del Twin Turbo de bodega) por la misma cola y puente que la hoja de destino.
+/* b770: «Imprimir ticket de bodega» (PDF de MCLbl.bodega en el trabajo). /* b769: «Imprimir ticket de bodega» 57×102 (rollo izquierdo del Twin Turbo de bodega) por la misma cola y puente que la hoja de destino.
    Permiso por usuario ~prep.e.ticket_bodega=1 (apagado por defecto; el servidor lo valida otra vez).
    Lugares: ficha del producto, tarjeta de Inventario y menú ⋯ de cada producto en «Recibir packing list».
    Antes de enviar pregunta cuántos tickets (1 por defecto). Contador = tickets de trabajos que CUPS aceptó (accepted_by_cups), mismo criterio que Clientes. */
@@ -157,6 +157,27 @@
     var t = texto(st, n);
     el.innerHTML = (vivo ? '<span class="tb-spin"></span> ' : '') + esc(t);
   }
+
+  function cargarProd(o) {
+    if (o && o.product_id) {
+      return post('prod_get', { id: o.product_id }, 20000).then(function (r) {
+        if (!r || r.ok === false || !(r.producto || r.sku || r.name)) throw new Error((r && r.error) || 'Producto no encontrado');
+        return r;
+      });
+    }
+    return post('prod_list', { q: o.sku, limit: 20, slim: 1, f: { estado: 'todos' } }, 20000).then(function (r) {
+      var p = ((r && r.productos) || []).filter(function (x) { return x.sku === o.sku; })[0];
+      if (!p) throw new Error('Producto ' + (o.sku || '') + ' no encontrado');
+      return post('prod_get', { id: p.id }, 20000).then(function (r2) {
+        if (!r2 || r2.ok === false || !(r2.producto || r2.sku || r2.name)) throw new Error((r2 && r2.error) || 'Producto no encontrado');
+        return r2;
+      });
+    });
+  }
+  function armarPdf(o) {
+    if (!(root.MCLblUI && typeof root.MCLblUI.bodegaPdfB64 === 'function')) return Promise.reject(new Error('MCLblUI'));
+    return cargarProd(o).then(function (r) { return root.MCLblUI.bodegaPdfB64(r); });
+  }
   function enviar(o, ov) {
     var lock = llave(o);
     if (!lock || busy[lock]) return;
@@ -173,7 +194,11 @@
     var body = ident(o);
     body.copies = n;
     body.idempotency_key = clave(lock, n);
-    post('ticket_bodega_enqueue', body, 30000).then(function (r) {
+    armarPdf(o).then(function (b64) {
+      if (!b64) throw new Error('PDF');
+      body.pdf_b64 = b64;
+      return post('ticket_bodega_enqueue', body, 30000);
+    }).then(function (r) {
       var st = estado(r);
       var jobId = r && r.job && r.job.id;
       if (st === 'en_cola' && jobId) return seguir(jobId, function (s) { if (!fin) marcar(ov, s, true, n); });

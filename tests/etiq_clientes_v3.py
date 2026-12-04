@@ -147,7 +147,7 @@ class ClientesV5(unittest.TestCase):
         self.assertAlmostEqual(Lm1 - Lb1, 2.0, places=1)
 
     def test_version(self):
-        self.assertEqual(bridge.BRIDGE_VERSION, "cups-tt-769")
+        self.assertEqual(bridge.BRIDGE_VERSION, "cups-tt-770")
 
 
 if __name__ == "__main__":
