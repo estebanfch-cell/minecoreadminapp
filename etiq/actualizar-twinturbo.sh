@@ -88,6 +88,18 @@ def upsert(text, key, value):
 raw = upsert(raw, "PRINT_VIA", "cups")
 raw = upsert(raw, "CUPS_QUEUE", "DYMO_BODEGA_Twin_Turbo")
 raw = upsert(raw, "DRY_RUN", "0")
+# b762: giro de la hoja de destino dentro de la pagina del PPD. HOJA_ROT=ccw|cw (por defecto ccw).
+# Si no se pasa el parametro y ya hay un valor valido, se conserva.
+rot = (os.environ.get("HOJA_ROT") or "").strip().lower()
+if rot not in ("ccw", "cw"):
+    if rot:
+        raise SystemExit("HOJA_ROT debe ser ccw o cw")
+    actual = ""
+    for line in raw.splitlines():
+        if line.strip().startswith("HOJA_ROT="):
+            actual = line.strip().split("=", 1)[1].strip().lower()
+    rot = actual if actual in ("ccw", "cw") else "ccw"
+raw = upsert(raw, "HOJA_ROT", rot)
 io.open(path, "w", encoding="utf-8").write(raw)
 os.chmod(path, 0o600)
 PY
@@ -114,6 +126,14 @@ launchctl unload "$PLIST" >/dev/null 2>&1 || true
 launchctl load "$PLIST"
 say "Puente Twin Turbo cargado (CUPS, sin DYMO Connect, sin trabajo de prueba)."
 say "Cola: DYMO_BODEGA_Twin_Turbo. Rollo IZQUIERDO = Bodega / hoja 57x102 (InputSlot=Left, 30256). Rollo DERECHO = Clientes 19x51 (InputSlot=Right, 30330)."
-say "No hace falta abrir DYMO Connect. La primera prueba fisica la hace EFCH desde el portal, cuando lo confirme (hay un trabajo retenido)."
+say "No hace falta abrir DYMO Connect."
+ROT_NOW="$(/usr/bin/awk -F= '/^HOJA_ROT=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
+[ -n "$ROT_NOW" ] || ROT_NOW="ccw"
+say "Hoja de destino (rollo izquierdo): horizontal 102x57, giro HOJA_ROT=$ROT_NOW."
+if [ "$ROT_NOW" = "cw" ]; then
+  say "Si la hoja sale de cabeza, vuelve a correr: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | HOJA_ROT=ccw /bin/bash"
+else
+  say "Si la hoja sale de cabeza, vuelve a correr: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | HOJA_ROT=cw /bin/bash"
+fi
 say "Para volver atras:"
 say "curl -fsSL https://portal.minecore.ec/etiq/revertir-twinturbo.sh | /bin/bash"

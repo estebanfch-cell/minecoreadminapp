@@ -186,14 +186,14 @@ class ClientesB761(unittest.TestCase):
         diag = beats[-1]["cups_diag"]
         self.assertIn("Unsupported option", diag)
         self.assertIn("Custom.WIDTHxHEIGHT", diag)
-        self.assertEqual(beats[-1]["bridge_version"], "cups-tt-762")
+        self.assertEqual(beats[-1]["bridge_version"], bridge.BRIDGE_VERSION)
 
     def test_default_run_permite_lpoptions(self):
         import inspect
         src = inspect.getsource(bridge.default_run)
         self.assertIn('"lpoptions"', src)
 
-    def test_hoja_retenida_sin_lp(self):
+    def test_hoja_ya_no_retenida_va_a_lp_left(self):
         rec = Recorder()
         reports = []
         job = {"id": "h1", "labels": [{"profile": "hoja_destino", "width_mm": 102, "height_mm": 57,
@@ -207,10 +207,10 @@ class ClientesB761(unittest.TestCase):
             return {"etiq": 1, "physically_printed": False}
 
         out = bridge.step(transport, "DYMO_BODEGA_Twin_Turbo", rec, {})
-        self.assertEqual(out["did"], "hoja_retenida")
-        self.assertEqual(out["lp"], 0)
-        self.assertEqual(lp_calls(rec), [])
-        self.assertEqual(reports[0]["outcome"], "send_error")
+        self.assertEqual(out["did"], "accepted")
+        n = lp_calls(rec)
+        self.assertEqual(n, [["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-hoja",
+                              "-o", "InputSlot=Left", "-o", "PageSize=w167h288"]])
 
 
 if __name__ == "__main__":
