@@ -1,7 +1,7 @@
 #!/bin/bash
-# Restaura el puente Twin Turbo a cups-tt-764 (el de b764/b765, antes de b766).
+# Restaura el puente Twin Turbo a cups-tt-768 (el de b768 Clientes v5, antes de b769).
 # curl -fsSL https://portal.minecore.ec/etiq/revertir-twinturbo.sh | /bin/bash
-# Prefiere la copia publicada en el portal (bridge-cups-tt-764.py). Si no hay red,
+# Prefiere la copia publicada en el portal (bridge-cups-tt-768.py). Si no hay red,
 # usa el último respaldo local. Restaura también conf y plist del último rollback.
 # No imprime. No descarga el token. Bash 3.2 / Catalina.
 set -e
@@ -27,15 +27,15 @@ cleanup() { rm -rf "$HERE"; }
 trap cleanup EXIT
 
 SRC=""
-if "$CURL" -fsSL --max-time 60 -o "$HERE/bridge.py" "https://portal.minecore.ec/etiq/bridge-cups-tt-764.py" \
-   && [ -s "$HERE/bridge.py" ] && grep -q 'BRIDGE_VERSION = "cups-tt-764"' "$HERE/bridge.py"; then
+if "$CURL" -fsSL --max-time 60 -o "$HERE/bridge.py" "https://portal.minecore.ec/etiq/bridge-cups-tt-768.py" \
+   && [ -s "$HERE/bridge.py" ] && grep -q 'BRIDGE_VERSION = "cups-tt-768"' "$HERE/bridge.py"; then
   SRC="$HERE/bridge.py"
-  say "Puente cups-tt-764 descargado del portal."
+  say "Puente cups-tt-768 descargado del portal."
 elif [ -n "$RB" ] && [ -f "$RB/bridge.py" ]; then
   SRC="$RB/bridge.py"
-  say "No se pudo descargar cups-tt-764 del portal. Uso el respaldo local $RB."
+  say "No se pudo descargar cups-tt-768 del portal. Uso el respaldo local $RB."
 else
-  die "no se obtuvo cups-tt-764 (ni del portal ni de un rollback local)."
+  die "no se obtuvo cups-tt-768 (ni del portal ni de un rollback local)."
 fi
 
 PLIST="$HOME/Library/LaunchAgents/com.minecore.dymo-clientes.plist"
@@ -52,4 +52,4 @@ fi
 if [ -f "$PLIST" ]; then
   launchctl load "$PLIST"
 fi
-say "Restaurado el puente cups-tt-764. No se imprimió nada."
+say "Restaurado el puente cups-tt-768. No se imprimió nada."

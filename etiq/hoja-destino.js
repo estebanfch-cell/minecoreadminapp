@@ -453,7 +453,7 @@
     if (s === 'queued' || s === 'claimed') return 'En cola hacia la impresora de bodega…';
     if (s === 'send_error') return 'El puente de la iMac no pudo enviarla a la cola CUPS del Twin Turbo. Revisa que el puente esté corriendo y que la impresora esté encendida y con papel.';
     if (s === 'ambiguous') return 'El puente no confirmó la impresión. Revisa la impresora.';
-    return s ? ('Estado: ' + s) : 'Enviada a la cola remota.';
+    return s ? ('Estado: ' + s) : 'Enviada a la cola de la impresora de bodega.';
   }
   function seguir(jobId) {
     var tries = 0;
