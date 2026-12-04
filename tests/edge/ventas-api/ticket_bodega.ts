@@ -1,14 +1,15 @@
-// b769: «Imprimir ticket de bodega» 57×102 (rollo izquierdo del Twin Turbo) por el puente CUPS.
-// Permiso explícito ~prep.e.ticket_bodega=1 (apagado por defecto). El servidor arma los datos del ticket con
-// los mismos campos que «🏷 Etiqueta bodega» del portal (MCLbl.datos): nombre, sku, barcode, línea,
-// marca (nombre corto, arriba a la derecha) y código del proveedor (línea de OC más reciente con código; si no, vendor_item_code),
-// abajo: categoría contable a la izquierda y subcategoría (código contable) a la derecha, ambas con prefijo, como la foto de EFCH.
-// El puente cups-tt-769 dibuja el perfil "ticket_bodega" en la misma página y giro que la hoja de destino.
-import { Image } from "https://deno.land/x/imagescript@1.3.0/mod.ts";
-import QR from "npm:qrcode@1.5.4";
-
+// b770: «Imprimir ticket de bodega» 57×102 (rollo izquierdo del Twin Turbo).
+// El portal genera la página con MCLbl.bodega (el mismo PDF o PNG de la descarga local)
+// y la manda en el trabajo. El servidor solo valida (PDF o PNG, una página, 102×57, tope de tamaño)
+// y la guarda en labels. No arma campos ni redibuja el ticket.
+// Permiso explícito ~prep.e.ticket_bodega=1 (apagado por defecto).
 const PERM_TB = "~prep.e.ticket_bodega=1";
 const MAX_TICKETS = 20;
+const MAX_PAGE = 3_000_000;
+const PT = 72 / 25.4;
+const WANT_W = 102 * PT;
+const WANT_H = 57 * PT;
+const PT_TOL = 2;
 
 export async function puedeTicketBodega(sql: any, actor: string) {
   const [u] = await sql`select rol, modulos, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${String(actor || "")}) limit 1`;
@@ -18,67 +19,82 @@ export async function puedeTicketBodega(sql: any, actor: string) {
   return m.includes(PERM_TB);
 }
 
-function b64(bytes: Uint8Array) {
+function decodeB64(s: string): Uint8Array {
+  let t = String(s || "").trim();
+  if (/^data:/i.test(t)) t = t.replace(/^data:[^,]*,/, "");
+  t = t.replace(/\s+/g, "");
+  if (!t) throw new Error("Falta el PDF o la imagen del ticket.");
+  if (t.length > Math.ceil(MAX_PAGE * 4 / 3) + 16) throw new Error("entrada_rechazada");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(t)) throw new Error("entrada_rechazada");
+  let bin: string;
+  try {
+    bin = atob(t);
+  } catch (_e) {
+    throw new Error("entrada_rechazada");
+  }
+  if (bin.length > MAX_PAGE) throw new Error("El ticket es demasiado grande.");
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function toB64(bytes: Uint8Array) {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
 
-async function fotoPng(url: string) {
-  if (!url || !/^https:\/\/[a-z0-9]+\.supabase\.co\/storage\/v1\/object\/public\//.test(url)) return "";
-  try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 8000);
-    const r = await fetch(url, { signal: ctl.signal });
-    clearTimeout(t);
-    if (!r.ok) return "";
-    const bytes = new Uint8Array(await r.arrayBuffer());
-    if (bytes.length > 12 * 1024 * 1024) return "";
-    let im = await Image.decode(bytes);
-    const k = Math.min(1, 420 / Math.max(im.width, im.height));
-    if (k < 1) im = im.resize(Math.max(1, Math.round(im.width * k)), Math.max(1, Math.round(im.height * k)));
-    let minx = im.width, miny = im.height, maxx = 0, maxy = 0;
-    for (let y = 1; y <= im.height; y++) {
-      for (let x = 1; x <= im.width; x++) {
-        const [rr, gg, bb, aa] = Image.colorToRGBA(im.getPixelAt(x, y));
-        const a = aa / 255;
-        const l = (0.299 * rr + 0.587 * gg + 0.114 * bb) * a + 255 * (1 - a);
-        const dark = l < 120;
-        im.setPixelAt(x, y, dark ? Image.rgbaToColor(0, 0, 0, 255) : Image.rgbaToColor(255, 255, 255, 255));
-        if (dark) {
-          if (x < minx) minx = x;
-          if (x > maxx) maxx = x;
-          if (y < miny) miny = y;
-          if (y > maxy) maxy = y;
-        }
-      }
-    }
-    if (maxx >= minx && maxy >= miny) {
-      const pad = 8;
-      const x0 = Math.max(1, minx - pad), y0 = Math.max(1, miny - pad);
-      const x1 = Math.min(im.width, maxx + pad), y1 = Math.min(im.height, maxy + pad);
-      im = im.clone().crop(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
-    }
-    return b64(await im.encode(1));
-  } catch (_e) {
-    return "";
-  }
+function kindOf(b: Uint8Array): "pdf" | "png" | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return "png";
+  if (b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d) return "pdf";
+  return null;
 }
 
-function qrRows(text: string) {
-  try {
-    const q = QR.create(String(text || ""), { errorCorrectionLevel: "M" });
-    const n = q.modules.size;
-    const rows: string[] = [];
-    for (let y = 0; y < n; y++) {
-      let r = "";
-      for (let x = 0; x < n; x++) r += q.modules.get(x, y) ? "1" : "0";
-      rows.push(r);
-    }
-    return rows;
-  } catch (_e) {
-    return [];
+function pngSize(b: Uint8Array): { w: number; h: number } {
+  if (b.length < 24) throw new Error("entrada_rechazada");
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const w = view.getUint32(16);
+  const h = view.getUint32(20);
+  if (!(w >= 200 && h >= 200 && w <= 4096 && h <= 4096)) throw new Error("La imagen del ticket no tiene un tamaño válido (102×57).");
+  const ratio = w / h;
+  const want = 102 / 57;
+  if (Math.abs(ratio - want) / want > 0.02) throw new Error("La imagen del ticket no mide 102×57.");
+  return { w, h };
+}
+
+function pdfInfo(b: Uint8Array): { pages: number; w: number; h: number } {
+  const t = new TextDecoder("latin1").decode(b);
+  if (/\/Encrypt\b/.test(t.slice(-8000))) throw new Error("entrada_rechazada");
+  const pages = (t.match(/\/Type\s*\/Page(?![sA-Za-z])/g) || []).length;
+  if (pages !== 1) throw new Error("El ticket debe ser un PDF de una sola página 102×57.");
+  const boxes = [] as number[][];
+  const rx = /\/MediaBox\s*\[\s*([0-9.+-]+)\s+([0-9.+-]+)\s+([0-9.+-]+)\s+([0-9.+-]+)\s*\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(t))) {
+    const box = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (box.every((n) => Number.isFinite(n))) boxes.push(box);
   }
+  if (!boxes.length) throw new Error("El PDF del ticket no tiene tamaño de página.");
+  const ok = boxes.filter((box) => {
+    const w = Math.abs(box[2] - box[0]), h = Math.abs(box[3] - box[1]);
+    return Math.abs(w - WANT_W) <= PT_TOL && Math.abs(h - WANT_H) <= PT_TOL;
+  });
+  if (!ok.length) throw new Error("El ticket debe medir 102×57 mm.");
+  const box = ok[0];
+  return { pages, w: Math.abs(box[2] - box[0]), h: Math.abs(box[3] - box[1]) };
+}
+
+function validarPagina(b: any): { kind: "pdf" | "png"; b64: string } {
+  const raw = b.pdf_b64 || b.png_b64 || b.page_b64;
+  if (raw == null || raw === "") throw new Error("Falta el PDF o la imagen del ticket.");
+  const bytes = decodeB64(String(raw));
+  const kind = kindOf(bytes);
+  if (!kind) throw new Error("El ticket solo puede ser PDF o PNG.");
+  const hint = String(b.page_kind || (b.pdf_b64 ? "pdf" : b.png_b64 ? "png" : "")).toLowerCase();
+  if (hint && hint !== kind) throw new Error("entrada_rechazada");
+  if (kind === "pdf") pdfInfo(bytes);
+  else pngSize(bytes);
+  return { kind, b64: toB64(bytes) };
 }
 
 async function producto(sql: any, b: any) {
@@ -86,27 +102,12 @@ async function producto(sql: any, b: any) {
   const sku = String(b.sku || "").trim();
   let p;
   if (/^[0-9a-f-]{36}$/i.test(id)) {
-    [p] = await sql`select p.id, p.sku, p.name, p.linea, p.marca, p.categoria_contable, p.codigo_contable,
-      (select b9.barcode from app.product_barcodes b9 where b9.product_id=p.id order by b9.line_num limit 1) barcode, v.img
-      from app.products p left join app.v_inventario_portal v on v."productId"=p.id where p.id=${id}::uuid`;
+    [p] = await sql`select p.id, p.sku from app.products p where p.id=${id}::uuid`;
   } else if (sku) {
-    [p] = await sql`select p.id, p.sku, p.name, p.linea, p.marca, p.categoria_contable, p.codigo_contable,
-      (select b9.barcode from app.product_barcodes b9 where b9.product_id=p.id order by b9.line_num limit 1) barcode, v.img
-      from app.products p left join app.v_inventario_portal v on v."productId"=p.id where p.sku=${sku} limit 1`;
+    [p] = await sql`select p.id, p.sku from app.products p where p.sku=${sku} limit 1`;
   }
   if (!p) throw new Error("Producto no encontrado.");
-  /* Código del proveedor: el de la línea de orden de compra más reciente que tenga código (p.ej. GG1279675 en MCOR-PO-000136);
-     si ninguna lo tiene, app.product_vendors.vendor_item_code. Nunca la razón social. */
-  const [po] = await sql`select l.vendor_item_code from app.po_lines l join app.purchase_orders o on o.id=l.purchase_order_id
-    where l.product_id=${p.id} and coalesce(o.is_cancelled,false)=false and nullif(trim(l.vendor_item_code),'') is not null
-    order by o.order_date desc nulls last, l.line_num desc limit 1`;
-  let cod = String(po?.vendor_item_code || "").trim();
-  if (!cod) {
-    const [pv] = await sql`select pv.vendor_item_code from app.product_vendors pv left join app.vendors v on v.inflow_id=pv.vendor_inflow_id or v.id=pv.vendor_inflow_id
-      where pv.product_id=${p.id} and nullif(trim(pv.vendor_item_code),'') is not null order by v.name limit 1`;
-    cod = String(pv?.vendor_item_code || "").trim();
-  }
-  return { p, cod };
+  return p;
 }
 
 async function sha(s: string) {
@@ -126,21 +127,18 @@ export async function ticketBodegaUser(op: string, b: any, sql: any, actor: stri
   }
   if (op === "ticket_bodega_enqueue") {
     const copies = Math.max(1, Math.min(MAX_TICKETS, parseInt(String(b.copies ?? 1), 10) || 1));
-    const { p, cod } = await producto(sql, b);
-    const foto = await fotoPng(String(p.img || ""));
-    const fields: any = {
-      nombre: String(p.name || ""),
-      sku: String(p.sku || ""),
-      barcode: String(p.barcode || ""),
-      linea: String(p.linea || ""),
-      marca: String(p.marca || ""),
-      cod_prov: cod,
-      cat_contable: String(p.categoria_contable || ""),
-      codigo_contable: String(p.codigo_contable || ""),
-      qr: qrRows(String(p.sku || "")),
-      foto_png: foto
+    const p = await producto(sql, b);
+    const page = validarPagina(b);
+    const lab = {
+      profile: "ticket_bodega",
+      width_mm: 102,
+      height_mm: 57,
+      twin_turbo_roll: "Left",
+      copies: 1,
+      fields: { sku: String(p.sku || "") },
+      page_kind: page.kind,
+      page_b64: page.b64
     };
-    const lab = { profile: "ticket_bodega", width_mm: 102, height_mm: 57, twin_turbo_roll: "Left", copies: 1, fields };
     const labels = [];
     for (let i = 0; i < copies; i++) labels.push(JSON.parse(JSON.stringify(lab)));
     let key = String(b.idempotency_key || "");
@@ -161,7 +159,7 @@ export async function ticketBodegaUser(op: string, b: any, sql: any, actor: stri
   }
   if (op === "ticket_bodega_cuenta") {
     /* Mismo criterio que etiq_cuenta: cuenta etiquetas de trabajos que CUPS aceptó (accepted_by_cups). */
-    const { p } = await producto(sql, b);
+    const p = await producto(sql, b);
     const [r] = await sql`select coalesce(sum(coalesce((l->>'copies')::int, 1)), 0)::int n
       from app.etiq_jobs j, jsonb_array_elements(j.labels) l
       where j.status='accepted_by_cups' and coalesce(j.kind,'label')='label'
