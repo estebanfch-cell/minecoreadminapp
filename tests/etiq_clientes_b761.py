@@ -81,7 +81,7 @@ class ClientesB761(unittest.TestCase):
             got, media, slot, title = bridge.render_job_pdf(labs)
             self.assertEqual(got, ref, fields["sku"])
             self.assertIn(b"/MediaBox [0 0 85.04 144.57]", got)
-            self.assertEqual(media, "media=Custom.30x51mm")
+            self.assertEqual(media, "PageSize=Custom.85.04x144.57")
             self.assertEqual(slot, "Right")
             self.assertEqual(title, "Minecore-clientes")
 
@@ -95,24 +95,22 @@ class ClientesB761(unittest.TestCase):
             self.assertAlmostEqual(lo, lo_ref, places=2)
             self.assertAlmostEqual(hi, hi_ref, places=2)
 
-    def test_opciones_lp_viejo_mas_inputslot_right(self):
+    def test_opciones_lp_custom_en_puntos_mas_inputslot_right(self):
+        # b762: mismo tamano fisico que el puente viejo (30x51 mm = 85.04x144.57 pt),
+        # pedido en puntos porque el PPD declara el custom en puntos. Nunca w54h144.1.
         labs = labels(CASES[0])
-        rec_old = Recorder()
-        old.submit("DYMO_BODEGA", old.render_pdf(labs), rec_old)
         rec_new = Recorder()
         pdf, media, slot, title = bridge.render_job_pdf(labs)
         bridge.submit("DYMO_BODEGA_Twin_Turbo", pdf, rec_new, media, slot, title)
-        o = lp_calls(rec_old)[0]
-        n = lp_calls(rec_new)[0]
-        # quitar solo el nombre de cola para comparar el resto
-        o = [x for x in o if x != "DYMO_BODEGA"]
-        n_wo_slot = [x for x in n if x != "DYMO_BODEGA_Twin_Turbo"]
-        self.assertEqual(n_wo_slot, o[:o.index("-o") + 2] + ["-o", "InputSlot=Right"] + o[o.index("-o") + 2:])
-        self.assertIn("media=Custom.30x51mm", n)
-        self.assertNotIn("PageSize=w54h144.1", n)
-        self.assertNotIn("fit-to-page", " ".join(n))
+        n = lp_calls(rec_new)
+        self.assertEqual(n, [["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
+                              "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"]])
+        self.assertAlmostEqual(85.04 * 25.4 / 72.0, 30.0, places=2)
+        self.assertAlmostEqual(144.57 * 25.4 / 72.0, 51.0, places=2)
+        self.assertNotIn("w54h144.1", " ".join(n[0]))
+        self.assertNotIn("fit-to-page", " ".join(n[0]))
 
-    def test_step_clientes_manda_custom_y_right(self):
+    def test_step_clientes_manda_custom_en_puntos_y_right(self):
         rec = Recorder()
         job = {"id": "j1", "labels": labels(CASES[0])}
 
@@ -125,7 +123,75 @@ class ClientesB761(unittest.TestCase):
         self.assertTrue(out["submitted"])
         n = lp_calls(rec)[0]
         self.assertEqual(n, ["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
-                             "-o", "media=Custom.30x51mm", "-o", "InputSlot=Right"])
+                             "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"])
+
+    def test_fallback_solo_si_lp_falla_sin_id(self):
+        class FailFirst(Recorder):
+            def __call__(self, argv, timeout):
+                self.calls.append(list(argv))
+                if argv[0] == "lpstat":
+                    return 0, "printer DYMO_BODEGA_Twin_Turbo is idle. enabled", ""
+                lps = [c for c in self.calls if c[0] == "lp"]
+                if len(lps) == 1:
+                    return 1, "", "lp: Bad page-size value"
+                return 0, "request id is DYMO_BODEGA_Twin_Turbo-7 (1 file(s))", ""
+        rec = FailFirst()
+        pdf, media, slot, title = bridge.render_job_pdf(labels(CASES[0]))
+        res = bridge.submit("DYMO_BODEGA_Twin_Turbo", pdf, rec, media, slot, title)
+        self.assertEqual(res["outcome"], "accepted")
+        n = lp_calls(rec)
+        self.assertEqual(len(n), 2)
+        self.assertIn("PageSize=Custom.85.04x144.57", n[0])
+        self.assertIn("media=Custom.85.04x144.57", n[1])
+        self.assertIn("Bad page-size value", bridge.LAST_LP["text"])
+
+    def test_sin_fallback_si_hay_id_o_ambiguo(self):
+        class IdButError(Recorder):
+            def __call__(self, argv, timeout):
+                self.calls.append(list(argv))
+                if argv[0] == "lp":
+                    return 1, "request id is DYMO_BODEGA_Twin_Turbo-8 (1 file(s))", "warning"
+                return 0, "printer DYMO_BODEGA_Twin_Turbo is idle. enabled", ""
+        rec = IdButError()
+        pdf, media, slot, title = bridge.render_job_pdf(labels(CASES[0]))
+        res = bridge.submit("DYMO_BODEGA_Twin_Turbo", pdf, rec, media, slot, title)
+        self.assertEqual(res["outcome"], "ambiguous")
+        self.assertEqual(len(lp_calls(rec)), 1)
+
+    def test_todos_fallan_reporta_send_error_y_diag_con_stderr(self):
+        class AllFail(Recorder):
+            def __call__(self, argv, timeout):
+                self.calls.append(list(argv))
+                if argv[0] == "lp":
+                    return 1, "", "lp: Unsupported option"
+                if argv[0] == "lpoptions":
+                    return 0, "PageSize/Media Size: *w167h288 w54h144.1 Custom.WIDTHxHEIGHT", ""
+                return 0, "printer DYMO_BODEGA_Twin_Turbo is idle. enabled", ""
+        rec = AllFail()
+        beats = []
+        job = {"id": "j2", "labels": labels(CASES[0])}
+
+        def transport(op, body):
+            if op == "heartbeat":
+                beats.append(body)
+            if op == "claim":
+                return {"job": job, "attempt_id": "a2"}
+            return {"etiq": 1, "physically_printed": False}
+
+        out = bridge.step(transport, "DYMO_BODEGA_Twin_Turbo", rec, {})
+        self.assertEqual(out["did"], "send_error")
+        self.assertEqual(len(lp_calls(rec)), len(bridge.CLIENTES_SIZES))
+        # siguiente vuelta: el heartbeat lleva el stderr de lp y las opciones de la cola
+        bridge.step(transport, "DYMO_BODEGA_Twin_Turbo", rec, {"dry_run": True})
+        diag = beats[-1]["cups_diag"]
+        self.assertIn("Unsupported option", diag)
+        self.assertIn("Custom.WIDTHxHEIGHT", diag)
+        self.assertEqual(beats[-1]["bridge_version"], "cups-tt-762")
+
+    def test_default_run_permite_lpoptions(self):
+        import inspect
+        src = inspect.getsource(bridge.default_run)
+        self.assertIn('"lpoptions"', src)
 
     def test_hoja_retenida_sin_lp(self):
         rec = Recorder()
