@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "etiq"))
 import bridge  # noqa: E402
 import pymupdf  # noqa: E402
 
-FIX = os.path.join(HERE, "fixtures", "hoja_b763")
+FIX = os.path.join(HERE, "hoja_b763_ref")
 PT_MM = 25.4 / 72.0
 LOGO = open(os.path.join(HERE, "..", "logo-login.png"), "rb").read()
 
