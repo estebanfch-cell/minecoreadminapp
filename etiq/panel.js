@@ -200,7 +200,8 @@
     if (on) {
       btn.disabled = true;
       if (!btn.getAttribute('data-label')) btn.setAttribute('data-label', btn.textContent || etiqueta || '');
-      btn.innerHTML = '<span class="etiq-spin"></span>';
+      /* b765: con texto al lado; el aro solo (lado derecho transparente) se ve como una «C» */
+      btn.innerHTML = '<span class="etiq-spin"></span> Enviando…';
     } else {
       btn.disabled = false;
       btn.textContent = btn.getAttribute('data-label') || etiqueta || 'Imprimir etiqueta remota';
@@ -252,19 +253,20 @@
   function toda(cur) {
     if (!ok() || !cur || !cur.orden || cur.orden.is_quote || cur.orden.is_cancelled || !uuidOk(cur.orden.id)) return;
     var id = String(cur.orden.id);
-    if (!cur._etiqNonce) cur._etiqNonce = String(Date.now());
-    var key = 'all:' + id + ':' + cur._etiqNonce;
-    if (busy[key]) return;
-    busy[key] = 1;
+    var lock = 'all:' + id;
+    if (busy[lock]) return;
+    busy[lock] = 1;
+    var key = claveDeClic('all:' + id, lock); /* b765: única por clic (antes nonce fijo en cur) */
     var host = root.document && root.document.getElementById('etiq-toda');
     var cuenta = root.document && root.document.getElementById('etiq-ov-n');
     marcar(host, 'espera', true);
-    var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; marcar(host, 'sin_respuesta'); } }, 90000);
+    var wd = setTimeout(function () { if (busy[lock]) { busy[lock] = 0; marcar(host, 'sin_respuesta'); } }, 60000);
     seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
       return vigilar(r, function (st, vivo, motivo) { marcar(host, st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
-      busy[key] = 0;
+      busy[lock] = 0;
+      cerrarIntento(lock, st);
       var motivo = st && typeof st === 'object' ? st.motivo : '';
       st = String(st);
       marcar(host, st, false, motivo);
@@ -291,20 +293,22 @@
     var lock = 'prod:' + id;
     if (busy[lock]) return;
     busy[lock] = 1;
-    if (!claves[id]) claves[id] = 'uno:' + id + '::1:1:' + Date.now();
+    claves[id] = claveDeClic('uno:' + id + '::1:1', lock); /* b765: clave única por clic; se reusa solo si quedó sin respuesta */
     var host = hostProd();
     var stEl = host && host.querySelector('.etiq-st');
     var cuentaEl = host && host.querySelector('.etiq-count');
     girar(btn, true, 'Imprimir etiqueta remota');
     marcar(stEl, 'espera', true);
-    var wd = setTimeout(function () { if (busy[lock]) { busy[lock] = 0; girar(btn, false, 'Imprimir etiqueta remota'); marcar(stEl, 'sin_respuesta'); } }, 90000);
+    var fin = false;
+    var wd = setTimeout(function () { if (!fin) { fin = true; busy[lock] = 0; girar(btn, false, 'Imprimir etiqueta remota'); marcar(stEl, 'sin_respuesta'); } }, 60000);
     seguro(post('etiq_enqueue', { copies: 1, qty_etiqueta: 1, idempotency_key: claves[id], product_id: id }).then(function (r) {
-      var err = r && r.error ? String(r.error) : '';
-      if (!r || err === 'entrada_rechazada' || err === 'nada_que_imprimir') delete claves[id];
-      return vigilar(r, function (st, vivo, motivo) { marcar(stEl, st, vivo, motivo); });
+      return vigilar(r, function (st, vivo, motivo) { if (!fin) marcar(stEl, st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
       busy[lock] = 0;
+      cerrarIntento(lock, st);
+      if (fin) return null;
+      fin = true;
       return despues(st, btn, 'Imprimir etiqueta remota', stEl, cuentaEl, { product_id: id });
     });
   }
@@ -399,23 +403,79 @@
     host.replaceChild(wrap.firstChild, box);
     return html;
   }
+  /* b765: la clave del cuadro («print:<ov>:<huella de líneas>») es fija por OV. Con ella, un segundo clic
+     devolvía el trabajo VIEJO como duplicado (accepted_by_cups) y no se creaba nada. Ahora cada clic
+     intencional lleva su propio sufijo (uuid/tiempo+aleatorio). Si el intento anterior quedó sin respuesta
+     (pudo llegar al servidor), el siguiente clic reusa la misma clave para no duplicar. */
+  var claveIntento = {};
+  function nuevoSufijo() {
+    try {
+      var c = root.crypto || (typeof crypto !== 'undefined' ? crypto : null);
+      if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+      if (c && typeof c.getRandomValues === 'function') {
+        var a = new Uint32Array(4); c.getRandomValues(a);
+        return Array.prototype.map.call(a, function (x) { return ('0000000' + x.toString(36)).slice(-7); }).join('');
+      }
+    } catch (e) {}
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 8);
+  }
+  function claveDeClic(base, lock) {
+    if (claveIntento[lock]) return claveIntento[lock];
+    var k = String(base || lock) + ':' + nuevoSufijo();
+    claveIntento[lock] = k;
+    return k;
+  }
+  function cerrarIntento(lock, st) {
+    st = String(st);
+    if (st !== 'sin_respuesta') delete claveIntento[lock];
+  }
+  /* b765: si el cuadro se volvió a pintar mientras giraba, el botón original ya no está en pantalla;
+     se usa el botón actual del mismo cuadro para quitar el giro. */
+  function botonVivo(btn, sel) {
+    try {
+      if (btn && btn.isConnected === false && root.document) {
+        var box = btn.closest ? btn.closest('.etiq-box') : null;
+        var id = box && box.getAttribute('data-id');
+        var nb = id && root.document.querySelector('.etiq-box[data-id="' + id + '"] ' + sel);
+        if (nb) return nb;
+      }
+    } catch (e) {}
+    return btn;
+  }
   function click(btn) {
     var box = btn && btn.closest ? btn.closest('.etiq-box') : null;
     if (!box) return decide({ permitted: false, live: false });
     var id = box.getAttribute('data-id') || '';
-    var key = box.getAttribute('data-key') || '';
+    var base = box.getAttribute('data-key') || ('print:' + id);
     if (!ok()) { marcar(box.querySelector('.etiq-st'), 'sin_permiso'); return; }
-    if (!uuidOk(id) || busy[key]) return;
-    busy[key] = 1;
+    var lock = 'click:' + id;
+    if (!uuidOk(id) || busy[lock]) return;
+    busy[lock] = 1;
+    var key = claveDeClic(base, lock);
     girar(btn, true, 'Imprimir etiquetas remotas');
     marcar(box.querySelector('.etiq-st'), 'espera', true);
-    var wd = setTimeout(function () { if (busy[key]) { busy[key] = 0; girar(btn, false, 'Imprimir etiquetas remotas'); marcar(box.querySelector('.etiq-st'), 'sin_respuesta'); } }, 90000);
+    var fin = false;
+    var wd = setTimeout(function () {
+      if (fin) return;
+      fin = true;
+      busy[lock] = 0;
+      girar(botonVivo(btn, '.etiq-remote'), false, 'Imprimir etiquetas remotas');
+      marcar(box.querySelector('.etiq-st'), 'sin_respuesta', false);
+    }, 60000);
     seguro(post('etiq_enqueue', { ov_id: id, idempotency_key: key }).then(function (r) {
-      return vigilar(r, function (st, vivo, motivo) { marcar(box.querySelector('.etiq-st'), st, vivo, motivo); });
+      return vigilar(r, function (st, vivo, motivo) { if (!fin) marcar(box.querySelector('.etiq-st'), st, vivo, motivo); });
     })).then(function (st) {
       clearTimeout(wd);
-      busy[key] = 0;
-      return despues(st, btn, 'Imprimir etiquetas remotas', box.querySelector('.etiq-st'), box.querySelector('.etiq-count'), { ov_id: id });
+      busy[lock] = 0;
+      if (fin) {
+        /* llegó tarde: solo se informa si el resultado es definitivo */
+        var s2 = String(st);
+        if (s2 === 'aceptado_cups' || s2 === 'error_envio' || s2 === 'ambiguo') { cerrarIntento(lock, s2); marcar(box.querySelector('.etiq-st'), st, false); }
+        return null;
+      }
+      fin = true;
+      cerrarIntento(lock, st);
+      return despues(st, botonVivo(btn, '.etiq-remote'), 'Imprimir etiquetas remotas', box.querySelector('.etiq-st'), box.querySelector('.etiq-count'), { ov_id: id });
     });
   }
   function blocked(btn, state) {
@@ -522,7 +582,7 @@
   function elegir(cur, focus) {
     if (!ok() || !cur || !cur.orden || cur.orden.is_quote || cur.orden.is_cancelled || !uuidOk(cur.orden.id)) return;
     var rows = filasOv(cur);
-    SEL = { id: String(cur.orden.id), num: String(cur.orden.order_number || ''), rows: rows, focus: focus ? String(focus) : '', nonce: String(Date.now()) };
+    SEL = { id: String(cur.orden.id), num: String(cur.orden.order_number || ''), rows: rows, focus: focus ? String(focus) : '', nonce: nuevoSufijo() };
     pintarModal();
   }
   function tixOn(i, on) { if (!SEL || !SEL.rows[i]) return; SEL.rows[i].on = !!on; if (on && !(SEL.rows[i].tickets > 0)) SEL.rows[i].tickets = 1; pintarModal(); }

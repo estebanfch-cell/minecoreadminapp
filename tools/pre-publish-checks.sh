@@ -22,4 +22,6 @@ echo "== b764: ops que portal-api reenvía están aceptadas por ventas-api =="
 python3 tests/ops_portal_ventas_b764.py
 echo "== b764: clic Clientes llega a etiq_enqueue; etiq_cuenta aceptada =="
 node tests/etiq-click-clientes-b764.mjs
+echo "== b765: clave única por clic; duplicado viejo (>60 s) crea trabajo nuevo =="
+timeout 60 node tests/etiq-clave-clic-b765.mjs
 echo "OK pre-publish-checks"
