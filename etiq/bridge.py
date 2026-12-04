@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-761"
+BRIDGE_VERSION = "cups-tt-762"
 
 import io
 import json
@@ -788,6 +788,19 @@ def cups_diag(queue, run):
     return text
 
 
+# b762: en la iMac (b761, 12:21) lp no acepto "-o media=Custom.30x51mm" en la cola Twin Turbo.
+# El PPD lw450tt declara *CustomPageSize True con *ParamCustomPageSize en PUNTOS
+# (Width 10-161.28 pt, Height 10-7680 pt). 30x51 mm = 85.04x144.57 pt = MediaBox del PDF.
+# Se pide en puntos con PageSize=; si lp devuelve error SIN id de trabajo (no encolo nada),
+# se prueba la siguiente forma. Nunca se usa w54h144.1 (19 mm, recorta el nombre).
+CLIENTES_SIZES = (
+    "PageSize=Custom.85.04x144.57",
+    "media=Custom.85.04x144.57",
+    "media=Custom.85.04x144.57pt",
+    "media=Custom.30x51mm",
+)
+
+
 def cups_pagesize_slot(labels):
     """Nombres del PPD oficial lw450tt.ppd: InputSlot Left/Right, PageSize 30330/30256."""
     labels = labels or []
@@ -820,7 +833,7 @@ def cups_pagesize_slot(labels):
     slot = "Right"
     if roll in ("Left", "Right", "Auto"):
         slot = roll
-    return "media=Custom.30x51mm", slot, "Minecore-clientes"
+    return CLIENTES_SIZES[0], slot, "Minecore-clientes"
 
 
 def es_hoja(labels):
@@ -1140,40 +1153,63 @@ def render_hoja_cups(labels, logo=None, rot="ccw"):
 
 
 
+LAST_LP = {"text": ""}
+
+
+def _lp_argv(queue, title, size_opt, slot, path):
+    if size_opt.startswith("media="):
+        # Mismo orden que el puente viejo; InputSlot al final.
+        return ["lp", "-d", queue, "-t", title, "-o", size_opt, "-o", "InputSlot=" + slot, path]
+    return ["lp", "-d", queue, "-t", title, "-o", "InputSlot=" + slot, "-o", size_opt, path]
+
+
+def _note_lp(lines):
+    text = "\n".join(lines).strip()
+    if len(text) > 1500:
+        text = text[-1500:]
+    LAST_LP["text"] = text
+
+
 def submit(queue, pdf_bytes, run, pagesize, slot, title):
     if not QUEUE_RX.match(queue or ""):
         return {"outcome": "send_error", "cups_job_id": None}
-    if pagesize not in ("media=Custom.30x51mm", "PageSize=w167h288"):
+    if pagesize not in CLIENTES_SIZES and pagesize != "PageSize=w167h288":
         return {"outcome": "send_error", "cups_job_id": None}
     if slot not in ("Left", "Right", "Auto"):
         return {"outcome": "send_error", "cups_job_id": None}
+    if pagesize in CLIENTES_SIZES:
+        attempts = list(CLIENTES_SIZES)
+    else:
+        attempts = [pagesize]
     fd, path = tempfile.mkstemp(prefix="mc-etiq-", suffix=".pdf")
+    notes = []
     try:
         os.write(fd, pdf_bytes)
         os.close(fd)
         fd = None
-        if pagesize.startswith("media="):
-            # Mismo orden que el puente viejo; InputSlot al final.
-            argv = ["lp", "-d", queue, "-t", title, "-o", pagesize, "-o", "InputSlot=" + slot, path]
-        else:
-            argv = [
-                "lp", "-d", queue, "-t", title,
-                "-o", "InputSlot=" + slot,
-                "-o", pagesize,
-                path,
-            ]
-        try:
-            code, out, err = run(argv, 30)
-        except Exception as exc:
-            if exc.__class__.__name__ not in ("TimeoutExpired", "BridgeTimeout", "TimeoutError"):
-                raise
-            return {"outcome": "ambiguous", "cups_job_id": None}
-        text = (out or "") + "\n" + (err or "")
-        cups = parse_cups_id(text)
-        if code == 0 and cups:
-            return {"outcome": "accepted", "cups_job_id": cups}
-        if cups or code == 0:
-            return {"outcome": "ambiguous", "cups_job_id": cups or None}
+        for size_opt in attempts:
+            argv = _lp_argv(queue, title, size_opt, slot, path)
+            shown = " ".join(a for a in argv if a != path)
+            try:
+                code, out, err = run(argv, 30)
+            except Exception as exc:
+                if exc.__class__.__name__ not in ("TimeoutExpired", "BridgeTimeout", "TimeoutError"):
+                    raise
+                notes.append("%s -> timeout (%s)" % (shown, exc.__class__.__name__))
+                _note_lp(notes)
+                return {"outcome": "ambiguous", "cups_job_id": None}
+            text = (out or "") + "\n" + (err or "")
+            cups = parse_cups_id(text)
+            notes.append("%s -> exit %s | %s" % (shown, code, " ".join(text.split())))
+            if code == 0 and cups:
+                _note_lp(notes)
+                return {"outcome": "accepted", "cups_job_id": cups}
+            if cups or code == 0:
+                # Pudo encolarse: no se reintenta.
+                _note_lp(notes)
+                return {"outcome": "ambiguous", "cups_job_id": cups or None}
+            # exit != 0 y sin id: lp no encolo nada; probar la siguiente forma.
+        _note_lp(notes)
         return {"outcome": "send_error", "cups_job_id": None}
     finally:
         if fd is not None:
@@ -1193,11 +1229,14 @@ def step(transport, queue, run, cfg=None):
     if not queue:
         queue = "DYMO_BODEGA_Twin_Turbo"
     online = cups_online(queue, run)
+    diag = cups_diag(queue, run)
+    if LAST_LP["text"]:
+        diag = (diag + "\n" if diag else "") + "[ultimo lp]\n" + LAST_LP["text"]
     beat = {
         "printer_online": bool(online),
         "cups_queue": queue,
         "bridge_version": BRIDGE_VERSION,
-        "cups_diag": cups_diag(queue, run),
+        "cups_diag": diag[:3500],
     }
     transport("heartbeat", beat)
     if not online:
@@ -1245,7 +1284,7 @@ def _text(blob):
 def default_run(argv, timeout):
     if not isinstance(argv, list) or not argv:
         raise ValueError("argv")
-    if argv[0] not in ("lp", "lpstat"):
+    if argv[0] not in ("lp", "lpstat", "lpoptions"):
         raise ValueError("comando")
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     killed = {"v": False}
