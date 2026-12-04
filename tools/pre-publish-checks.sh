@@ -31,4 +31,6 @@ echo "== b770: ticket de bodega = pagina MCLbl.bodega; hoja y Clientes identicos
 timeout 60 python3 tests/etiq_ticket_bodega_b770.py
 echo "== b770: «Imprimir ticket de bodega» en portal (Chromium 390 y 1280) =="
 timeout 240 python3 tests/ticket_bodega_ui_b770.py
+echo "== b771: PDF de cotización con productos que tienen foto no sale sin imágenes =="
+timeout 90 python3 tests/cotiz-pdf-fotos.py
 echo "OK pre-publish-checks"
