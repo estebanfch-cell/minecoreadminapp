@@ -1,5 +1,6 @@
-/* MD-50 / t2224u: hoja de destino = etiqueta DYMO 102×57 mm apaisada (rollo izquierdo).
+/* MD-50 / t2224u / t2228u: hoja de destino = etiqueta DYMO 102×57 mm apaisada (rollo izquierdo).
    Interruptor ~prep.e.hoja_dest=1 (apagado por defecto). Sin precios.
+   Destinatario editable, prellenado con la empresa cliente; destinatarios guardados por cliente.
    Imprime por el puente remoto al Twin Turbo Left; el PDF 57×102 es el respaldo. */
 (function (root) {
   'use strict';
@@ -67,9 +68,68 @@
     var el = root.document.getElementById(id);
     if (el) el.value = v == null ? '' : String(v);
   }
+  var destMem = { empresa: { nombre: '', cedula: '', telefono: '', lugar: '' }, recs: [] };
   function close() {
     var m = root.document.getElementById('hd-mod');
     if (m) m.remove();
+  }
+  function destNorm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function destKey(d) {
+    d = d || {};
+    return [destNorm(d.nombre).toLowerCase(), destNorm(d.cedula), destNorm(d.telefono), destNorm(d.lugar).toLowerCase()].join('\n');
+  }
+  function pintarRecs() {
+    var sel = root.document.getElementById('hd-rec');
+    if (!sel) return;
+    var cur = sel.value;
+    var html = '<option value="empresa">Empresa</option>';
+    var i, r, lab;
+    for (i = 0; i < destMem.recs.length; i++) {
+      r = destMem.recs[i] || {};
+      lab = destNorm(r.nombre) || 'Sin nombre';
+      if (destNorm(r.cedula)) lab += ' · ' + destNorm(r.cedula);
+      html += '<option value="' + esc(r.id) + '">' + esc(lab) + '</option>';
+    }
+    sel.innerHTML = html;
+    if (cur && Array.prototype.some.call(sel.options, function (o) { return o.value === cur; })) sel.value = cur;
+    else sel.value = 'empresa';
+  }
+  function elegir(v) {
+    var d = null, i;
+    if (!v || v === 'empresa') d = destMem.empresa;
+    else {
+      for (i = 0; i < destMem.recs.length; i++) {
+        if (String(destMem.recs[i].id) === String(v)) { d = destMem.recs[i]; break; }
+      }
+    }
+    if (!d) d = destMem.empresa || {};
+    setVal('hd-nombre', d.nombre);
+    setVal('hd-cedula', d.cedula);
+    setVal('hd-tel', d.telefono);
+    setVal('hd-lugar', d.lugar);
+  }
+  function esEmpresa(form) {
+    return destKey(form) === destKey(destMem.empresa);
+  }
+  function guardarReceptor(form) {
+    if (!form || !form.nombre || esEmpresa(form)) return Promise.resolve();
+    var extra = { nombre: form.nombre, cedula: form.cedula, telefono: form.telefono, lugar: form.lugar };
+    if (/^[0-9a-f-]{36}$/i.test(form.so)) extra.id = form.so;
+    else extra.order_number = form.ov || form.so;
+    return post('hoja_destino_receptores_upsert', extra).then(function (r) {
+      if (!r || r.ok === false || !r.receptor) return;
+      var got = r.receptor, i, found = false;
+      for (i = 0; i < destMem.recs.length; i++) {
+        if (destMem.recs[i].id === got.id) { destMem.recs[i] = got; found = true; break; }
+      }
+      if (!found) destMem.recs.push(got);
+      destMem.recs.sort(function (a, b) {
+        return destNorm(a.nombre).localeCompare(destNorm(b.nombre), 'es', { sensitivity: 'base' });
+      });
+      pintarRecs();
+      var sel = root.document.getElementById('hd-rec');
+      if (sel && got.id) sel.value = got.id;
+    }).catch(function () { /* no bloquea la impresión ni el PDF */ });
   }
   function abrir(btn) {
     if (!ok()) return;
@@ -84,6 +144,9 @@
       '<button type="button" class="chip" style="margin-left:auto;min-height:40px" onclick="MCHojaDest.cerrar()">Cerrar</button></div>' +
       '<div class="cbz-muted" style="font-size:12px;margin:6px 0">Etiqueta 57×102 mm apaisada · rollo izquierdo (Bodega) del Twin Turbo. Sin precios.</div>' +
       '<div id="hd-st" class="cbz-muted" style="margin:8px 0;font-size:12.5px">Cargando datos de la OV…</div>' +
+      '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Destinatario' +
+      '<select class="uinput" id="hd-rec" style="width:100%;box-sizing:border-box;margin-top:4px;min-height:40px" onchange="MCHojaDest.elegir(this.value)">' +
+      '<option value="empresa">Empresa</option></select></label>' +
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Nombre del destinatario' +
       '<input class="uinput" id="hd-nombre" style="width:100%;box-sizing:border-box;margin-top:4px" autocomplete="name"></label>' +
       '<label class="cbz-muted" style="display:block;font-size:12px;margin-top:8px">Cédula / RUC' +
@@ -127,10 +190,10 @@
         st((r && (r.error || r.message)) || 'No se pudieron cargar los datos de la OV.', true);
         return;
       }
-      setVal('hd-nombre', r.nombre);
-      setVal('hd-cedula', r.cedula);
-      setVal('hd-tel', r.telefono);
-      setVal('hd-lugar', r.lugar);
+      destMem.empresa = r.empresa || { nombre: r.nombre, cedula: r.cedula, telefono: r.telefono, lugar: r.lugar };
+      destMem.recs = Array.isArray(r.receptores) ? r.receptores.slice() : [];
+      pintarRecs();
+      elegir('empresa');
       setVal('hd-po', r.po);
       if (r.ov) setVal('hd-ov', r.ov);
       var m = parseInt(r.cajas, 10);
@@ -138,7 +201,7 @@
         setVal('hd-caja-n', '1');
         setVal('hd-caja-m', String(m));
       }
-      st('Revisa el destinatario. Puedes editarlo si la encomienda va a otra persona. OV ' + (r.ov || ov || '') + '.');
+      st('Revisa el destinatario. Elige Empresa o una persona guardada de este cliente; si escribes otra, se guarda al imprimir o descargar. OV ' + (r.ov || ov || '') + '.');
     }).catch(function (e) {
       st((e && e.message) || 'No se pudieron cargar los datos de la OV.', true);
     });
@@ -177,7 +240,7 @@
         } catch (e) { resolve(null); }
       };
       img.onerror = function () { resolve(null); };
-      img.src = LOGO + (LOGO.indexOf('?') >= 0 ? '' : '?v=757');
+      img.src = LOGO + (LOGO.indexOf('?') >= 0 ? '' : '?v=758');
     });
   }
   function loadJsPDF() {
@@ -300,6 +363,7 @@
     if (!ok()) return;
     var form = leerForm();
     if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
+    guardarReceptor(form);
     var go = root.document.getElementById('hd-pdf');
     if (go) { go.disabled = true; }
     st('Generando PDF 57×102 mm…');
@@ -357,6 +421,7 @@
     var form = leerForm();
     if (!form.nombre) { st('Escribe el nombre del destinatario.', true); return; }
     var go = root.document.getElementById('hd-print');
+    guardarReceptor(form);
     if (go) { go.disabled = true; go.textContent = 'Enviando a bodega…'; }
     st('Encolando en el rollo izquierdo (Bodega 57×102)…');
     var extra = {
@@ -389,7 +454,7 @@
     });
   }
   root.MCHojaDest = {
-    ok: ok, boton: boton, abrir: abrir, cerrar: close,
+    ok: ok, boton: boton, abrir: abrir, cerrar: close, elegir: elegir,
     imprimirRemoto: imprimirRemoto, descargarPdf: descargarPdf,
     REMITENTE: REMITENTE, W: W, H: H
   };
