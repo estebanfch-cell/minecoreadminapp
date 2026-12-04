@@ -73,7 +73,7 @@ def lp_calls(rec):
 
 class ClientesB761(unittest.TestCase):
     def test_pdf_v4_mismo_tamano_no_identico_al_viejo(self):
-        """b767: el PDF de Clientes ya no es identico al de la Wireless (giro 180 + franjas + IA)."""
+        """b768: el PDF de Clientes ya no es identico al de la Wireless (v5, giro 180, franjas)."""
         for fields in CASES:
             labs = labels(fields)
             ref = old.render_pdf(labs)

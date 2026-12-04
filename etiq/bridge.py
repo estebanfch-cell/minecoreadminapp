@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-767"
+BRIDGE_VERSION = "cups-tt-768"
 
 import io
 import json
@@ -111,6 +111,22 @@ def load_config(path):
         clientes_rot = 180
     if clientes_rot not in (0, 90, 180, 270):
         clientes_rot = 180
+    # b768: calibracion de Clientes (mm / escala) sin redeploy. Defaults de v5
+    # (inicio a 7.5 mm, sin encoger al ImageableArea del 30330).
+    def _fnum(key, default):
+        try:
+            return float((data.get(key) or "").strip() or default)
+        except (TypeError, ValueError):
+            return default
+    clientes_dx = _fnum("CLIENTES_DX_MM", 0.0)
+    clientes_dy = _fnum("CLIENTES_DY_MM", 0.0)
+    clientes_escala = _fnum("CLIENTES_ESCALA", 1.0)
+    if clientes_escala <= 0.05 or clientes_escala > 3.0:
+        clientes_escala = 1.0
+    if abs(clientes_dx) > 20:
+        clientes_dx = 0.0
+    if abs(clientes_dy) > 20:
+        clientes_dy = 0.0
     return {
         "token": token,
         "queue": queue,
@@ -121,6 +137,9 @@ def load_config(path):
         "dry_run": dry,
         "hoja_rot": hoja_rot,
         "clientes_rot": clientes_rot,
+        "clientes_dx": clientes_dx,
+        "clientes_dy": clientes_dy,
+        "clientes_escala": clientes_escala,
     }
 
 
@@ -328,88 +347,162 @@ def code128_bars(sku, page_w, y_pt, bar_h):
     return rects
 
 
+# v768 / Clientes v5: el contenido se dibuja en coordenadas de LECTURA
+# (L = izquierda->derecha a lo largo de 51 mm, T = arriba->abajo a lo ancho de 30 mm)
+# y se coloca en la pagina 30x51 con CLIENTES_ROT=180 (el codigo queda en el pedazo
+# angosto, abajo). Ya no se encoge al ImageableArea del PPD 30330 (escala 0.83).
+# El inicio a 7.5 mm a la izquierda evita el corte del «MC» que midio EFCH.
+# CLIENTES_DX_MM / CLIENTES_DY_MM / CLIENTES_ESCALA calibran un milimetro
+# (via one-liner, como HOJA_ROT/CLIENTES_ROT) sin redeploy.
+CLIENTES_PRINT_L0_MM = 7.5
+CLIENTES_PRINT_L1_MM = 49.0
+CLIENTES_SAFE_MM = 1.5
+CLIENTES_CUT_T_MM = 20.0
+CLIENTES_WIDE_T0_MM = 1.5
+CLIENTES_WIDE_T1_MM = 19.0
+CLIENTES_NARROW_T0_MM = 21.0
+CLIENTES_NARROW_T1_MM = 29.0
+CLIENTES_BAR_H_MM = 7.0
+CLIENTES_BAR_LEN_TARGET_MM = 45.0
+CLIENTES_QUIET_MODULES = 10
+# Alias conservados por tests antiguos (area del PPD 30330). Ya no se usan para encajar.
+CLIENTES_MARGINS_PT = (4.08, 4.32, 2.88, 16.32)
+CLIENTES_SAFE_PAD_PT = 2.0
+
+
 def clientes_text_max_w_pt():
-    """Ancho máximo del texto en el eje 51 mm (espacio del diseño) para que, tras el encaje, quepa en el IA."""
-    ml, mb, mr, mt = CLIENTES_MARGINS_PT
-    pad = CLIENTES_SAFE_PAD_PT
-    pw, ph = _mm(PAGE_W_MM), _mm(PAGE_H_MM)
-    iw = pw - ml - mr - 2 * pad
-    ih = ph - mb - mt - 2 * pad
-    sc = min(iw / pw, ih / ph, 1.0)
-    side = _mm(1.5) / sc if sc else _mm(1.5)
-    return ih / sc - 2 * side
+    """Ancho maximo del texto (eje 51 mm) en el area imprimible de v5."""
+    pad = CLIENTES_SAFE_MM * 0.5
+    return _mm((CLIENTES_PRINT_L1_MM - pad) - (CLIENTES_PRINT_L0_MM + pad))
 
 
 def place_ids(sku, qty, ov, maxw=None):
-    """Una fila centrada. SKU, cantidad y OV al mismo tamaño, achicados juntos
-    hasta caber en el ancho imprimible (51 mm menos márgenes del Twin Turbo)."""
+    """Una fila centrada. SKU, cantidad y OV al mismo tamaño, achicados juntos."""
     gap = _mm(1.15)
     sep = _mm(2.4) if ov else 0.0
     if maxw is None:
         maxw = clientes_text_max_w_pt()
-    sz = 8.2
-    while sz >= 3.2:
+    sz = 14.0
+    while sz >= 4.0:
         sw, qw = hb_width(sku, sz), hb_width(qty, sz)
         ow = hb_width(ov, sz) if ov else 0.0
         if sw + gap + qw + sep + ow <= maxw + 0.3:
             return 1, sz, sw, qw, ow
         sz = round(sz - 0.1, 2)
-    sz = 3.2
+    sz = 4.0
     ow = hb_width(ov, sz) if ov else 0.0
     return 1, sz, hb_width(sku, sz), hb_width(qty, sz), ow
 
 
+def fit_name_v5(text, max_w, max_h, max_pt=26.0, min_pt=4.0, max_lines=3):
+    """Elige el cuerpo mas grande que quepa, con penalizacion suave por linea extra."""
+    best = None
+    size = max_pt
+    while size >= min_pt:
+        lines = wrap_words(text, size, max_w)
+        if lines is not None and len(lines) <= max_lines:
+            block = (len(lines) - 1) * size * _LEAD + size * _CAP
+            if block <= max_h + 0.15:
+                score = size * _CAP - _mm(0.35) * (len(lines) - 1)
+                if best is None or score > best[0]:
+                    best = (score, size, lines, block)
+        size = round(size - 0.1, 2)
+    if best:
+        return best[1], best[2], best[3]
+    size = min_pt
+    lines = wrap_words(text, size, max_w)
+    if lines is None:
+        words = u_text(text).split() or [u""]
+        lines = []
+        cur = u""
+        for word in words:
+            parts = [word] if hb_width(word, size) <= max_w + 0.2 else _split_token(word, size, max_w)
+            for part in parts:
+                trial = part if not cur else cur + u" " + part
+                if cur and hb_width(trial, size) > max_w + 0.2:
+                    lines.append(cur)
+                    cur = part
+                else:
+                    cur = trial
+        if cur:
+            lines.append(cur)
+        if not lines:
+            lines = [u""]
+    block = (len(lines) - 1) * size * _LEAD + size * _CAP
+    return size, lines, block
+
+
 def layout_label(fields, page_w=None, page_h=None):
-    """Plano de 50×30 mm. Abajo, 10 mm solo para el código. Arriba, 20 mm para el texto.
-    page_w y page_h se ignoran: el papel medido sustituye al 51×19."""
+    """v5 en mm de lectura: texto centrado en el pedazo ancho (~49x20),
+    codigo centrado en el angosto. page_w/page_h se ignoran."""
     nombre = u_text(fields.get("nombre", ""))
     sku = u_text(fields.get("sku", ""))
     qty = u"\u00d7" + u_text(fields.get("qty", ""))
     ov = u_text(fields.get("ov", ""))
-    logic_w = _mm(LOGIC_W_MM)
-    max_w = clientes_text_max_w_pt()
-    bar_y = _mm(1.3)
-    bar_h = _mm(6.2)
+    pad = CLIENTES_SAFE_MM * 0.5
+    text_l0 = _mm(CLIENTES_PRINT_L0_MM + pad)
+    text_l1 = _mm(CLIENTES_PRINT_L1_MM - pad)
+    max_w = text_l1 - text_l0
+    mid_l = (text_l0 + text_l1) / 2.0
     rows, pt, sw, qw, ow = place_ids(sku, qty, ov, maxw=max_w)
     gap = _mm(1.15)
     sep = _mm(2.4) if ov else 0.0
     row = sw + gap + qw + (sep + ow if ov else 0.0)
-    x0 = (logic_w - row) / 2.0
-    base = _mm(SEAM_MM + 1.6)
-    code_top = base + pt * _CAP
-    name_top = _mm(LOGIC_H_MM - 0.7)
-    name_h = name_top - (code_top + _mm(0.45))
-    size, lines, block = fit_name(nombre, max_w, name_h)
-    slack = name_h - block
-    if slack < 0:
-        slack = 0
-    first_top = name_top - slack / 2.0
-    y_name = first_top - size * _CAP
-    lead = size * _LEAD
+    x0 = mid_l - row / 2.0
+    ids_cap = pt * _CAP
+    gap_nt = _mm(1.2)
+    wide_t0, wide_t1 = _mm(CLIENTES_WIDE_T0_MM), _mm(CLIENTES_WIDE_T1_MM)
+    name_h = (wide_t1 - wide_t0) - ids_cap - gap_nt
+    if name_h < _mm(2.0):
+        name_h = _mm(2.0)
+    size, lines, block = fit_name_v5(nombre, max_w, name_h)
+    total_h = block + gap_nt + ids_cap
+    top = wide_t0 + ((wide_t1 - wide_t0) - total_h) / 2.0
     names = []
-    y = y_name
+    y = top
+    lead = size * _LEAD
+    cap = size * _CAP
     for line in lines:
         w = hb_width(line, size)
-        names.append(((logic_w - w) / 2.0, y, w, size * _CAP, line))
-        y -= lead
+        names.append(((mid_l - w / 2.0), y, w, cap, line))
+        y += lead
+    ids_top = top + block + gap_nt
+    # barcode
+    codes = code128_codes(sku)
+    mods = 0
+    for c in codes:
+        for ch in _PAT[c]:
+            mods += int(ch)
+    quiet = CLIENTES_QUIET_MODULES
+    avail = _mm(CLIENTES_PRINT_L1_MM - CLIENTES_PRINT_L0_MM)
+    module = _mm(CLIENTES_BAR_LEN_TARGET_MM) / float(mods + quiet * 2)
+    if module * (mods + quiet * 2) > avail:
+        module = avail / float(mods + quiet * 2)
+    total = (mods + quiet * 2) * module
+    print_l0 = _mm(CLIENTES_PRINT_L0_MM)
+    print_l1 = _mm(CLIENTES_PRINT_L1_MM)
+    mid_print = (print_l0 + print_l1) / 2.0
+    sym_start = mid_print - total / 2.0 + quiet * module
+    bars = []
+    x = sym_start
+    for c in codes:
+        black = True
+        for ch in _PAT[c]:
+            ww = int(ch) * module
+            if black and ww > 0:
+                bars.append((x, ww))
+            x += ww
+            black = not black
+    bar_h = _mm(CLIENTES_BAR_H_MM)
+    narrow_c = _mm((CLIENTES_NARROW_T0_MM + CLIENTES_NARROW_T1_MM) / 2.0)
+    bar_top = narrow_c - bar_h / 2.0
     return {
         "sku": sku, "qty": qty, "ov": ov, "pt": pt, "size": size, "lines": lines,
         "names": names, "x0": x0, "sw": sw, "qw": qw, "ow": ow, "gap": gap, "sep": sep,
-        "base": base, "code_top": code_top, "bar_y": bar_y, "bar_h": bar_h,
-        "name_top": name_top, "logic_w": logic_w, "seam": _mm(SEAM_MM),
+        "ids_top": ids_top, "ids_cap": ids_cap,
+        "bars": bars, "bar_top": bar_top, "bar_h": bar_h, "module": module,
+        "bars_L0": sym_start, "bars_L1": x,
     }
-
-
-def _emit_feed_text(parts, text, size, lx, ly):
-    """El texto empieza por el borde que sale primero y sigue hacia la impresora. El nombre queda a la derecha."""
-    parts.append(b"/F2 %.2f Tf" % size)
-    parts.append(b"0 -1 1 0 %.2f %.2f Tm (" % (ly, _mm(PAGE_H_MM) - lx) + pdf_escape(text) + b") Tj")
-
-
-# v767: márgenes del 30330 (mismo largo 51 mm) aplicados a la página Custom 30x51.
-# El borde no imprimible grande (~5.9 mm) está en la punta de los 51 mm; por eso se cortaba la SO.
-CLIENTES_MARGINS_PT = (4.08, 4.32, 2.88, 16.32)  # izq, abajo, der, arriba
-CLIENTES_SAFE_PAD_PT = 2.0
 
 
 def clientes_rot_cm(rot, page_w, page_h):
@@ -427,72 +520,92 @@ def clientes_rot_cm(rot, page_w, page_h):
     return 1.0, 0.0, 0.0, 1.0, 0.0, 0.0
 
 
-def clientes_fit_cm(rot, page_w, page_h):
-    """Tras el giro, escala (<=1) y centra el diseño en el área imprimible. No cambia el sentido relativo de las franjas."""
-    ml, mb, mr, mt = CLIENTES_MARGINS_PT
-    pad = CLIENTES_SAFE_PAD_PT
-    ix0, iy0 = ml + pad, mb + pad
-    ix1, iy1 = page_w - mr - pad, page_h - mt - pad
-    rot = int(rot or 0)
-    if rot in (90, 270):
-        dw, dh = page_h, page_w
-    else:
-        dw, dh = page_w, page_h
-    iw, ih = ix1 - ix0, iy1 - iy0
-    sc = min(iw / dw, ih / dh, 1.0)
-    # colocar el rectángulo girado (tamaño sc*dw x sc*dh) centrado en el área
-    e = (ix0 + ix1) / 2.0 - sc * (dw / 2.0)
-    f = (iy0 + iy1) / 2.0 - sc * (dh / 2.0)
+def clientes_calib_cm(page_w, page_h, dx_mm=0.0, dy_mm=0.0, escala=1.0):
+    """Escala alrededor del centro de la pagina y desplaza.
+    dx_mm: + a la derecha de lectura (hacia +L = -y_pdf tras el giro 180).
+    dy_mm: + hacia abajo de lectura (hacia +T = -x_pdf tras el giro 180).
+    Se aplica ANTES del giro 180, en el espacio de lectura."""
+    try:
+        sc = float(escala)
+    except (TypeError, ValueError):
+        sc = 1.0
+    if sc <= 0.05 or sc > 3.0:
+        sc = 1.0
+    try:
+        dx = float(dx_mm or 0.0)
+        dy = float(dy_mm or 0.0)
+    except (TypeError, ValueError):
+        dx, dy = 0.0, 0.0
+    # En lectura: L' = sc*(L - Lmid) + Lmid + dx ; T' = sc*(T - Tmid) + Tmid + dy
+    # Con L = y_pdf, T = x_pdf (antes del giro 180 que invierte ambos ejes):
+    # x' = sc*x + (1-sc)*Tmid - dy_pt
+    # y' = sc*y + (1-sc)*Lmid + dx_pt   wait: L' = sc*(y-Lmid)+Lmid+dx => y' = sc*y + (1-sc)*Lmid + dx
+    tmid = page_w / 2.0
+    lmid = page_h / 2.0
+    # calib se aplica ANTES del giro 180, que invierte x e y. Para que +dx
+    # quede a la derecha de lectura (y +dy hacia abajo) tras el giro, aqui
+    # se restan ambos.
+    e = (1.0 - sc) * tmid + _mm(dy)
+    f = (1.0 - sc) * lmid - _mm(dx)
     return sc, 0.0, 0.0, sc, e, f
 
 
-def clientes_wrap_cm(rot, page_w, page_h):
-    """fit ∘ rot. En PDF se escribe fit y luego rot (la más cercana al contenido se aplica primero)."""
+def clientes_wrap_cm(rot, page_w, page_h, dx_mm=0.0, dy_mm=0.0, escala=1.0):
+    """rot ∘ calib. En PDF se escribe rot y luego calib (la mas cercana al contenido se aplica primero).
+    El default v5 es rot=180, escala=1, dx=dy=0 (sin encoger)."""
     rot = int(rot or 0)
     if rot not in (0, 90, 180, 270):
         rot = 0
+    ca, cb, cc, cd, ce, cf = clientes_calib_cm(page_w, page_h, dx_mm, dy_mm, escala)
     ra, rb, rc, rd, re, rf = clientes_rot_cm(rot, page_w, page_h)
-    if rot == 0:
-        # rot=0: solo encaje en el área imprimible (corrige el corte de la SO), sin girar.
-        return clientes_fit_cm(0, page_w, page_h)
-    # Para rot≠0: giro alrededor del centro y después encaje.
-    # El encaje de 90/270 usa dw,dh intercambiados; se aplica DESPUÉS del giro,
-    # sobre coordenadas ya giradas. Tras girar 90, el contenido ocupa el recuadro
-    # centrado de tamaño (h, w). El fit se calcula sobre la página ya girada
-    # midiendo el recuadro original rotado.
-    fa, fb, fc, fd, fe, ff = clientes_fit_cm(rot, page_w, page_h)
-    # compose fit * rot: x' = fit(rot(x))
-    a = fa * ra + fc * rb
-    b = fb * ra + fd * rb
-    c = fa * rc + fc * rd
-    d = fb * rc + fd * rd
-    e = fa * re + fc * rf + fe
-    f = fb * re + fd * rf + ff
+    # compose rot * calib: x' = rot(calib(x))
+    a = ra * ca + rc * cb
+    b = rb * ca + rd * cb
+    c = ra * cc + rc * cd
+    d = rb * cc + rd * cd
+    e = ra * ce + rc * cf + re
+    f = rb * ce + rd * cf + rf
     return a, b, c, d, e, f
 
 
-def render_pdf(labels, rot=180):
-    """Página 30×51 mm. v4: giro 180° + texto en la franja ancha (~20 mm) y código en la angosta (~10 mm),
-    encajado en el ImageableArea. rot=0/90/180/270 (CLIENTES_ROT); el diseño aprobado usa 180."""
+def _emit_read_text(parts, text, size, L_pt, baseline_T_pt, page_w, page_h):
+    """Texto de lectura: avanza hacia +L, con la parte superior hacia -T.
+    Tras el giro 180 del wrap, L queda a lo largo y T de arriba hacia abajo."""
+    # En el espacio pre-giro (L=y, T=x): Tm 0 -1 1 0  e=page_w-T  f=page_h-L
+    e = page_w - baseline_T_pt
+    f = page_h - L_pt
+    parts.append(b"/F2 %.2f Tf" % size)
+    parts.append(b"0 -1 1 0 %.3f %.3f Tm (" % (e, f) + pdf_escape(text) + b") Tj")
+
+
+def render_pdf(labels, rot=180, dx_mm=0.0, dy_mm=0.0, escala=1.0):
+    """Página 30×51 mm. v5: giro 180° + texto grande en la franja ancha y código
+    en la angosta, sin encoger al ImageableArea. Inicio a 7.5 mm a la izquierda.
+    rot=0/90/180/270 (CLIENTES_ROT); el diseño aprobado usa 180.
+    dx_mm/dy_mm/escala: CLIENTES_DX_MM, CLIENTES_DY_MM, CLIENTES_ESCALA."""
     width = round(_mm(PAGE_W_MM), 2)
     height = round(_mm(PAGE_H_MM), 2)
     contents = []
     for lab in labels:
         lay = layout_label(lab["fields"])
-        parts = [b"BT"]
-        for x_name, y, w_name, h_name, line in lay["names"]:
-            _emit_feed_text(parts, line, lay["size"], x_name, y)
+        parts = [b"q", b"BT"]
+        for x_name, y_top, w_name, h_name, line in lay["names"]:
+            _emit_read_text(parts, line, lay["size"], x_name, y_top + h_name, width, height)
         x_qty = lay["x0"] + lay["sw"] + lay["gap"]
         x_ov = x_qty + lay["qw"] + lay["sep"]
-        _emit_feed_text(parts, lay["sku"], lay["pt"], lay["x0"], lay["base"])
-        _emit_feed_text(parts, lay["qty"], lay["pt"], x_qty, lay["base"])
+        base_t = lay["ids_top"] + lay["ids_cap"]
+        _emit_read_text(parts, lay["sku"], lay["pt"], lay["x0"], base_t, width, height)
+        _emit_read_text(parts, lay["qty"], lay["pt"], x_qty, base_t, width, height)
         if lay["ov"]:
-            _emit_feed_text(parts, lay["ov"], lay["pt"], x_ov, lay["base"])
+            _emit_read_text(parts, lay["ov"], lay["pt"], x_ov, base_t, width, height)
         parts.append(b"ET")
-        for x, y, w, h in code128_bars(lay["sku"], lay["logic_w"], lay["bar_y"], lay["bar_h"]):
-            parts.append(("%.2f %.2f %.2f %.2f re f" % (y, _mm(PAGE_H_MM) - (x + w), h, w)).encode("ascii"))
+        for L, w in lay["bars"]:
+            x = width - (lay["bar_top"] + lay["bar_h"])
+            y = height - (L + w)
+            parts.append(("%.3f %.3f %.3f %.3f re f" % (x, y, lay["bar_h"], w)).encode("ascii"))
+        parts.append(b"Q")
         blob = b"\n".join(parts)
-        a, b, c, d, e, f = clientes_wrap_cm(rot, width, height)
+        a, b, c, d, e, f = clientes_wrap_cm(rot, width, height, dx_mm, dy_mm, escala)
         blob = (b"q %.5f %.5f %.5f %.5f %.5f %.5f cm\n" % (a, b, c, d, e, f)) + blob + b"\nQ"
         contents.append(blob)
 
@@ -517,7 +630,6 @@ def render_pdf(labels, rot=180):
         page_ids.append(add(page))
     kids = " ".join("%d 0 R" % i for i in page_ids)
     pages_id = add(("<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), kids)).encode("ascii"))
-    # Parent references were 0 0 R; patch them now that the pages object exists.
     fixed = []
     for obj in objects:
         if obj.startswith(b"<< /Type /Page "):
@@ -719,12 +831,12 @@ def es_hoja(labels):
     return page == "PageSize=w167h288"
 
 
-def render_job_pdf(labels, hoja_rot="ccw", clientes_rot=180):
+def render_job_pdf(labels, hoja_rot="ccw", clientes_rot=180, clientes_dx=0.0, clientes_dy=0.0, clientes_escala=1.0):
     labs = labels or []
     page, slot, title = cups_pagesize_slot(labs)
     if page == "PageSize=w167h288":
         return render_hoja_cups(labs, rot=hoja_rot), page, slot, title
-    return render_pdf(labs, rot=clientes_rot), page, slot, title
+    return render_pdf(labs, rot=clientes_rot, dx_mm=clientes_dx, dy_mm=clientes_dy, escala=clientes_escala), page, slot, title
 
 
 # --- b761: hoja de destino = diseno apaisado 102x57 del portal (hoja-destino.js), girado
@@ -1217,7 +1329,14 @@ def step(transport, queue, run, cfg=None):
             "cups_job_id": "",
         })
         return {"did": "rejected", "submitted": False, "lp": 0}
-    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw", cfg.get("clientes_rot") if cfg.get("clientes_rot") is not None else 180)
+    pdf, pagesize, slot, title = render_job_pdf(
+        job.get("labels") or [],
+        cfg.get("hoja_rot") or "ccw",
+        cfg.get("clientes_rot") if cfg.get("clientes_rot") is not None else 180,
+        cfg.get("clientes_dx") if cfg.get("clientes_dx") is not None else 0.0,
+        cfg.get("clientes_dy") if cfg.get("clientes_dy") is not None else 0.0,
+        cfg.get("clientes_escala") if cfg.get("clientes_escala") is not None else 1.0,
+    )
     LAST_LP["text"] = ""
     result = submit(queue, pdf, run, pagesize, slot, title)
     lp_detail = ("job " + str(job.get("id") or "")[:8] + " | " + BRIDGE_VERSION + "\n" + (LAST_LP["text"] or "(lp no se ejecutó)"))[:1500]
