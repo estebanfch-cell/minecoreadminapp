@@ -1,0 +1,23 @@
+Minecore — DYMO LabelWriter 450 Twin Turbo (iMac de bodega)
+
+Estado al 4 dic 2026 (America/Guayaquil):
+- El Twin Turbo ya está instalado y cargado en la iMac de bodega (ubicación macOS: «iMac de Mac»).
+- Nombre de la impresora en macOS: «DYMO BODEGA Twin Turbo» (clase LabelWriter 450 Twin Turbo).
+- Siguen existiendo las colas «DYMO BODEGA» (anterior) y «EPSON L4260 Series» (A4; la de «Impresora Bodega (remota)»).
+- Rollo IZQUIERDO = etiquetas Bodega 57×102 mm.
+- Rollo DERECHO = etiquetas Clientes 19×51 mm.
+  (Confirmado por foto de EFCH.)
+
+Qué hace falta en la iMac
+1. DYMO Connect debe estar abierto (servicio en https://127.0.0.1:41951). Sin Connect, el portal en esta Mac no puede elegir el rollo.
+2. En DYMO Connect debe verse «DYMO BODEGA Twin Turbo».
+3. Dejar el rollo izquierdo con papel 57×102 (Bodega) y el derecho con 19×51 (Clientes). No intercambiarlos sin avisar: el portal asume esa asignación.
+4. Energía: que el Mac no duerma el sistema (como ya está para el puente). Si el Mac duerme o se cierra la sesión, no imprime.
+5. Para imprimir las dos medidas desde el portal en ESTA Mac: abrir el portal, elegir la etiqueta (Bodega o Clientes) e Imprimir en DYMO. El portal manda TwinTurboRoll Left o Right según el tamaño y prefiere la cola «DYMO BODEGA Twin Turbo».
+6. El puente remoto actual (CUPS / «Imprimir etiquetas remotas») sigue siendo solo Clientes y no puede elegir el rollo. No se instaló un puente nuevo en esta Mac. El archivo etiq/bridge-twinturbo.py es el borrador (DRY_RUN=1 por defecto): no envía trabajos reales hasta que EFCH lo autorice y se ponga DRY_RUN=0.
+
+Si se invierten los rollos
+- Lo más simple: volver a poner 57×102 a la izquierda y 19×51 a la derecha.
+- En este navegador se puede forzar: localStorage mc_dymo_twin_roll_bodega=Left|Right y mc_dymo_twin_roll_clientes=Right|Left.
+
+No mandar un trabajo de prueba por el puente ni por Connect desde el servidor. La primera prueba física la hace EFCH en la iMac.
