@@ -112,6 +112,36 @@ if crot not in valid:
             actual = line.strip().split("=", 1)[1].strip()
     crot = actual if actual in valid else "180"
 raw = upsert(raw, "CLIENTES_ROT", crot)
+# b768: calibracion Clientes (mm / escala). Si no se pasa y ya hay un valor valido, se conserva.
+# Defaults v5: DX=0, DY=0, ESCALA=1 (sin encoger; el inicio a 7.5 mm va en el PDF).
+def keep_or_env(key, default, lo, hi):
+    raw_env = (os.environ.get(key) or "").strip()
+    if raw_env:
+        try:
+            val = float(raw_env)
+        except ValueError:
+            raise SystemExit("%s debe ser un numero" % key)
+        if val < lo or val > hi:
+            raise SystemExit("%s fuera de rango (%.1f a %.1f)" % (key, lo, hi))
+        if abs(val - int(val)) < 1e-9:
+            return str(int(val))
+        return str(val)
+    actual = ""
+    for line in raw.splitlines():
+        if line.strip().startswith(key + "="):
+            actual = line.strip().split("=", 1)[1].strip()
+            break
+    if actual:
+        try:
+            val = float(actual)
+            if lo <= val <= hi:
+                return actual
+        except ValueError:
+            pass
+    return default
+raw = upsert(raw, "CLIENTES_DX_MM", keep_or_env("CLIENTES_DX_MM", "0", -20.0, 20.0))
+raw = upsert(raw, "CLIENTES_DY_MM", keep_or_env("CLIENTES_DY_MM", "0", -20.0, 20.0))
+raw = upsert(raw, "CLIENTES_ESCALA", keep_or_env("CLIENTES_ESCALA", "1", 0.2, 3.0))
 io.open(path, "w", encoding="utf-8").write(raw)
 os.chmod(path, 0o600)
 PY
@@ -149,7 +179,14 @@ else
 fi
 CROT_NOW="$(/usr/bin/awk -F= '/^CLIENTES_ROT=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
 [ -n "$CROT_NOW" ] || CROT_NOW="180"
-say "Clientes (rollo derecho): CLIENTES_ROT=$CROT_NOW (0/90/180/270). v4 por defecto 180: código en la franja angosta, texto en la ancha."
-say "Si hay que girar el código de barras: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | CLIENTES_ROT=180 /bin/bash"
+CDX_NOW="$(/usr/bin/awk -F= '/^CLIENTES_DX_MM=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
+CDY_NOW="$(/usr/bin/awk -F= '/^CLIENTES_DY_MM=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
+CESC_NOW="$(/usr/bin/awk -F= '/^CLIENTES_ESCALA=/{print $2}' "$DEST/bridge.conf" | /usr/bin/tail -n 1 | tr -d ' \r')"
+[ -n "$CDX_NOW" ] || CDX_NOW="0"
+[ -n "$CDY_NOW" ] || CDY_NOW="0"
+[ -n "$CESC_NOW" ] || CESC_NOW="1"
+say "Clientes (rollo derecho): cups-tt-768 / v5, CLIENTES_ROT=$CROT_NOW (defecto 180: codigo en la franja angosta)."
+say "Calibracion: CLIENTES_DX_MM=$CDX_NOW CLIENTES_DY_MM=$CDY_NOW CLIENTES_ESCALA=$CESC_NOW (defecto 0/0/1)."
+say "Si hay que mover un milimetro a la derecha: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | CLIENTES_DX_MM=1 /bin/bash"
 say "Para volver atras:"
 say "curl -fsSL https://portal.minecore.ec/etiq/revertir-twinturbo.sh | /bin/bash"

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""b767 Clientes v4 (aprobado): giro 180°, código solo en la franja angosta (~10 mm),
-nombre + SKU ×cant + SO en la ancha (~20 mm), SO auto-reducida, todo en el ImageableArea.
-CLIENTES_ROT sigue siendo 0/90/180/270 (defecto 180). Datos ficticios. No imprime."""
+"""b768 Clientes v5: giro 180°, código en la franja angosta (~10 mm),
+nombre + SKU ×cant + SO en la ancha, texto grande, inicio a 7.5 mm,
+sin encoger al ImageableArea (escala 1). CLIENTES_DX_MM / DY_MM / ESCALA.
+Datos ficticios. No imprime."""
 from __future__ import print_function
 
 import os
@@ -16,6 +17,7 @@ import pymupdf  # noqa: E402
 PT_MM = 25.4 / 72.0
 FIELDS = {"nombre": "PRODUCTO DE PRUEBA", "sku": "MCOR000662", "qty": "2", "ov": "MCOR-SO-001333"}
 LONG = dict(FIELDS, nombre="3 7/8 TRICONE TCI PIN SEALED/BEARING THROUGH HOLE")
+REAL = dict(FIELDS, nombre="Packing cage CWS/CPSW - BOYLES BROS", sku="MCOR000663")
 CUT_MM = 20.0  # corte fisico: 20 mm anchos + 10 mm angostos
 
 
@@ -23,8 +25,8 @@ def labs(fields=None):
     return [{"profile": "clientes", "fields": dict(fields or FIELDS)}]
 
 
-def page_of(fields=None, rot=180):
-    return pymupdf.open(stream=bridge.render_pdf(labs(fields), rot=rot), filetype="pdf")[0]
+def page_of(fields=None, rot=180, **kw):
+    return pymupdf.open(stream=bridge.render_pdf(labs(fields), rot=rot, **kw), filetype="pdf")[0]
 
 
 def texts(pdf):
@@ -50,16 +52,18 @@ def text_xs_mm(page):
     return xs
 
 
-def content_bbox_pdf(page):
+def reading_bars(page):
+    """L (desde abajo de pagina) y T (x_pdf) del codigo, en mm."""
+    drs = [d for d in page.get_drawings() if d["rect"].width > 0.01]
     H = page.rect.height
-    xs, ys = [], []
-    for kind, r in page.get_bboxlog():
-        xs += [r[0], r[2]]
-        ys += [H - r[3], H - r[1]]
-    return min(xs), min(ys), max(xs), max(ys)
+    y0 = min(d["rect"].y0 for d in drs)
+    y1 = max(d["rect"].y1 for d in drs)
+    x0 = min(d["rect"].x0 for d in drs)
+    x1 = max(d["rect"].x1 for d in drs)
+    return (H - y1) * PT_MM, (H - y0) * PT_MM, x0 * PT_MM, x1 * PT_MM
 
 
-class ClientesV4(unittest.TestCase):
+class ClientesV5(unittest.TestCase):
     def test_default_180_codigo_en_angosto_texto_en_ancho(self):
         page = page_of()
         bx, tx = bar_xs_mm(page), text_xs_mm(page)
@@ -67,7 +71,7 @@ class ClientesV4(unittest.TestCase):
         self.assertGreater(min(bx), CUT_MM - 0.2)
         self.assertLess(max(bx), 30.0)
         self.assertLess(max(tx), CUT_MM + 0.2)
-        self.assertGreater(min(tx), 0.5)
+        self.assertGreater(min(tx), 0.0)
         t = " ".join(texts(bridge.render_pdf(labs(), rot=180)))
         self.assertIn("MCOR-SO-001333", t)
         self.assertIn("MCOR000662", t)
@@ -76,18 +80,6 @@ class ClientesV4(unittest.TestCase):
     def test_rot_parametro_0_y_180_conservan_el_texto(self):
         base = texts(bridge.render_pdf(labs(), rot=180))
         self.assertEqual(sorted(base), sorted(texts(bridge.render_pdf(labs(), rot=0))))
-
-    def test_dentro_del_area_imprimible(self):
-        for rot in (0, 180):
-            page = page_of(rot=rot)
-            x0, y0, x1, y1 = content_bbox_pdf(page)
-            ml, mb, mr, mt = bridge.CLIENTES_MARGINS_PT
-            ix0, iy0 = ml, mb
-            ix1, iy1 = page.rect.width - mr, page.rect.height - mt
-            self.assertGreaterEqual(x0, ix0 - 0.2, rot)
-            self.assertGreaterEqual(y0, iy0 - 0.2, rot)
-            self.assertLessEqual(x1, ix1 + 0.2, rot)
-            self.assertLessEqual(y1, iy1 + 0.2, rot)
 
     def test_lp_sin_orientation_requested(self):
         argv = bridge._lp_argv("DYMO_BODEGA_Twin_Turbo", "Minecore-clientes",
@@ -109,6 +101,53 @@ class ClientesV4(unittest.TestCase):
         self.assertEqual((a, b, c, d), (1.0, 0.0, 0.0, 1.0))
         a, b, c, d, e, f = bridge.clientes_rot_cm(180, 85.04, 144.57)
         self.assertEqual((a, b, c, d), (-1.0, 0.0, 0.0, -1.0))
+
+    def test_sin_encoger_escala_default_1(self):
+        a, b, c, d, e, f = bridge.clientes_wrap_cm(180, 85.04, 144.57, 0, 0, 1)
+        # rot 180 * escala 1 = solo el giro
+        self.assertAlmostEqual(a, -1.0, places=5)
+        self.assertAlmostEqual(d, -1.0, places=5)
+        self.assertAlmostEqual(e, 85.04, places=2)
+        self.assertAlmostEqual(f, 144.57, places=2)
+
+    def test_inicio_a_7_5_mm_y_barcode_grande(self):
+        page = page_of(REAL)
+        L0, L1, T0, T1 = reading_bars(page)
+        self.assertGreaterEqual(L0, 7.4)
+        self.assertLessEqual(L1, 49.2)
+        self.assertGreaterEqual(L1 - L0, 34.0)  # barras solas, sin quiet
+        self.assertGreaterEqual(T1 - T0, 6.8)
+        self.assertGreater(T0, CUT_MM - 0.2)
+        # el SKU no empieza a la izquierda de 7.5 mm
+        H = page.rect.height
+        sku_L = []
+        for b in page.get_text("rawdict")["blocks"]:
+            for l in b.get("lines", []):
+                s = l["spans"][0]
+                t = "".join(ch["c"] for ch in s["chars"])
+                if t.startswith("MCOR000663"):
+                    sku_L.append((H - s["bbox"][3]) * PT_MM)
+        self.assertTrue(sku_L)
+        self.assertGreaterEqual(min(sku_L), 7.4)
+
+    def test_nombre_mas_grande_que_b767(self):
+        page = page_of(REAL)
+        sizes = [s["size"] for b in page.get_text("dict")["blocks"]
+                 for l in b.get("lines", []) for s in l["spans"]
+                 if "Packing" in s["text"] or "BOYLES" in s["text"] or "CWS" in s["text"]]
+        self.assertTrue(sizes)
+        self.assertGreater(max(sizes), 10.0)
+
+    def test_calibracion_dx_desplaza_a_la_derecha(self):
+        base = page_of(REAL)
+        moved = page_of(REAL, dx_mm=2.0)
+        Lb0, Lb1, _, _ = reading_bars(base)
+        Lm0, Lm1, _, _ = reading_bars(moved)
+        self.assertAlmostEqual(Lm0 - Lb0, 2.0, places=1)
+        self.assertAlmostEqual(Lm1 - Lb1, 2.0, places=1)
+
+    def test_version(self):
+        self.assertEqual(bridge.BRIDGE_VERSION, "cups-tt-768")
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+b768: Clientes v5 (texto y codigo mas grandes, inicio 7.5 mm, sin escala 0.83). CLIENTES_DX_MM / CLIENTES_DY_MM / CLIENTES_ESCALA en el one-liner. Revertir sigue restaurando cups-tt-764.
+
 b760: el puente Twin Turbo imprime solo por CUPS (InputSlot Left/Right), sin DYMO Connect. Mismo one-liner.
 
 Instalación en una línea (iMac de bodega, macOS antiguo / Catalina).

@@ -108,7 +108,8 @@ class BridgeTest(unittest.TestCase):
         raw = bridge.render_pdf([LABEL])
         self.assertTrue(raw.startswith(b"%PDF-1.4"))
         text = raw.decode("latin-1", "replace")
-        self.assertIn("PRODUCTO DE PRUEBA", text)
+        self.assertIn("PRODUCTO", text)
+        self.assertIn("DE PRUEBA", text)
         self.assertIn("PRUEBA-SKU", text)
         width = round(51.0 / 25.4 * 72.0, 2)
         height = round(19.0 / 25.4 * 72.0, 2)
@@ -191,20 +192,22 @@ class BridgeTest(unittest.TestCase):
             self.assertNotIn("...", blob)
             for word in nombre.split():
                 self.assertIn(word, blob)
-            seam = lay["seam"]
-            name_low = min(box[1] for box in lay["names"])
-            self.assertGreaterEqual(name_low, seam + 1.0)
-            self.assertLess(lay["bar_y"] + lay["bar_h"], seam - 1.0)
-            self.assertGreater(lay["base"], seam)
+            # v5: names are (L, top, w, cap, line) in reading mm/pt; barcode in the narrow band.
+            cut = bridge._mm(bridge.CLIENTES_CUT_T_MM)
+            name_bottom = max(box[1] + box[3] for box in lay["names"])
+            self.assertLessEqual(name_bottom, cut - 1.0)
+            self.assertGreaterEqual(lay["bar_top"], cut + 1.0)
+            self.assertGreater(lay["ids_top"], lay["names"][-1][1])
+            print_l0 = bridge._mm(bridge.CLIENTES_PRINT_L0_MM)
+            print_l1 = bridge._mm(bridge.CLIENTES_PRINT_L1_MM)
             for x, y, w, h, line in lay["names"]:
-                self.assertGreaterEqual(x, 3.0, line)
-                self.assertLessEqual(x + w, lay["logic_w"] - 3.0, line)
-                self.assertLessEqual(y + h, 29.4 / 25.4 * 72.0)
+                self.assertGreaterEqual(x, print_l0 - 0.3, line)
+                self.assertLessEqual(x + w, print_l1 + 0.3, line)
             row_right = lay["x0"] + lay["sw"] + lay["gap"] + lay["qw"]
             if ov:
                 row_right += lay["sep"] + lay["ow"]
-            self.assertLessEqual(row_right, lay["logic_w"] - 3.0)
-            self.assertGreaterEqual(lay["x0"], 3.0)
+            self.assertLessEqual(row_right, print_l1 + 0.3)
+            self.assertGreaterEqual(lay["x0"], print_l0 - 0.3)
             labs.append({"profile": "clientes", "width_mm": 51, "height_mm": 19, "paper": "30330", "copies": 1, "fields": fields})
         raw = bridge.render_pdf(labs)
         self.assertIn(b"/MediaBox [0 0 85.04 144.57]", raw)
