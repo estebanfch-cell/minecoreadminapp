@@ -256,7 +256,16 @@
           var c = root.document.createElement('canvas');
           c.width = img.naturalWidth || 640;
           c.height = img.naturalHeight || 118;
-          c.getContext('2d').drawImage(img, 0, 0);
+          var ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          /* El amarillo no marca en térmico: todo el logo a negro sólido, se conserva el alfa. */
+          try {
+            var pix = ctx.getImageData(0, 0, c.width, c.height), p = pix.data, i;
+            for (i = 0; i < p.length; i += 4) {
+              if (p[i + 3] > 0) { p[i] = 0; p[i + 1] = 0; p[i + 2] = 0; }
+            }
+            ctx.putImageData(pix, 0, 0);
+          } catch (e2) {}
           resolve({ url: c.toDataURL('image/png'), w: c.width, h: c.height });
         } catch (e) { resolve(null); }
       };
@@ -314,17 +323,17 @@
     doc.line(m, headLine, W - m, headLine);
     /* pie: linea, fila OV/OC/Factura/CAJA, remitente debajo */
     var fy = H - 12.6;
-    var remBase = H - 1.5;
+    var remBase = H - 1.75;
     doc.line(m, fy, W - m, fy);
     var remTxt = REMITENTE.nombre + '  ·  RUC ' + REMITENTE.ruc + '  ·  Tel. ' + REMITENTE.telefono;
-    var rem = fitLines(doc, remTxt, 'helvetica', 'normal', 5.0, 3.2, W - 2 * m, 3);
+    var rem = fitLines(doc, remTxt, 'helvetica', 'normal', 6.2, 4.0, W - 2 * m, 3.6);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(rem.size);
     doc.setTextColor(50, 58, 68);
     doc.text(rem.lines[0] || remTxt, W / 2, remBase, { align: 'center' });
     /* bloques del destinatario */
     var blocks = [];
-    blocks.push({ kind: 'label', size: 5, lines: ['DESTINATARIO'], asc: 1.8, step: 0, desc: 0 });
+    blocks.push({ kind: 'label', size: 6.5, lines: ['DESTINATARIO'], asc: 2.4, step: 0, desc: 0 });
     var name = fitLines(doc, d.nombre || '—', 'helvetica', 'bold', 16, 7, W - 2 * m, 16);
     blocks.push({ kind: 'name', size: name.size, lines: name.lines, asc: name.lh, step: drawnLh(name.size), desc: name.size * 0.21 * PT_MM });
     var meta = [];

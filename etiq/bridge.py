@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-766"
+BRIDGE_VERSION = "cups-tt-767"
 
 import io
 import json
@@ -103,6 +103,14 @@ def load_config(path):
     hoja_rot = (data.get("HOJA_ROT") or "ccw").strip().lower()
     if hoja_rot not in ("ccw", "cw"):
         hoja_rot = "ccw"
+    # b767: giro de Clientes 0/90/180/270 (grados, sentido antihorario alrededor del centro).
+    # Por defecto 0 = el PDF aprobado de la Wireless, hasta que EFCH fije la foto.
+    try:
+        clientes_rot = int((data.get("CLIENTES_ROT") or "180").strip())
+    except (TypeError, ValueError):
+        clientes_rot = 180
+    if clientes_rot not in (0, 90, 180, 270):
+        clientes_rot = 180
     return {
         "token": token,
         "queue": queue,
@@ -112,6 +120,7 @@ def load_config(path):
         "dymo_connect": connect,
         "dry_run": dry,
         "hoja_rot": hoja_rot,
+        "clientes_rot": clientes_rot,
     }
 
 
@@ -319,11 +328,25 @@ def code128_bars(sku, page_w, y_pt, bar_h):
     return rects
 
 
-def place_ids(sku, qty, ov):
-    """Una fila centrada. SKU, cantidad y OV al mismo tamaño, achicados juntos."""
+def clientes_text_max_w_pt():
+    """Ancho máximo del texto en el eje 51 mm (espacio del diseño) para que, tras el encaje, quepa en el IA."""
+    ml, mb, mr, mt = CLIENTES_MARGINS_PT
+    pad = CLIENTES_SAFE_PAD_PT
+    pw, ph = _mm(PAGE_W_MM), _mm(PAGE_H_MM)
+    iw = pw - ml - mr - 2 * pad
+    ih = ph - mb - mt - 2 * pad
+    sc = min(iw / pw, ih / ph, 1.0)
+    side = _mm(1.5) / sc if sc else _mm(1.5)
+    return ih / sc - 2 * side
+
+
+def place_ids(sku, qty, ov, maxw=None):
+    """Una fila centrada. SKU, cantidad y OV al mismo tamaño, achicados juntos
+    hasta caber en el ancho imprimible (51 mm menos márgenes del Twin Turbo)."""
     gap = _mm(1.15)
     sep = _mm(2.4) if ov else 0.0
-    maxw = _mm(LOGIC_W_MM - 3.0)
+    if maxw is None:
+        maxw = clientes_text_max_w_pt()
     sz = 8.2
     while sz >= 3.2:
         sw, qw = hb_width(sku, sz), hb_width(qty, sz)
@@ -344,10 +367,10 @@ def layout_label(fields, page_w=None, page_h=None):
     qty = u"\u00d7" + u_text(fields.get("qty", ""))
     ov = u_text(fields.get("ov", ""))
     logic_w = _mm(LOGIC_W_MM)
-    max_w = logic_w - 2 * _mm(1.5)
+    max_w = clientes_text_max_w_pt()
     bar_y = _mm(1.3)
     bar_h = _mm(6.2)
-    rows, pt, sw, qw, ow = place_ids(sku, qty, ov)
+    rows, pt, sw, qw, ow = place_ids(sku, qty, ov, maxw=max_w)
     gap = _mm(1.15)
     sep = _mm(2.4) if ov else 0.0
     row = sw + gap + qw + (sep + ow if ov else 0.0)
@@ -383,8 +406,74 @@ def _emit_feed_text(parts, text, size, lx, ly):
     parts.append(b"0 -1 1 0 %.2f %.2f Tm (" % (ly, _mm(PAGE_H_MM) - lx) + pdf_escape(text) + b") Tj")
 
 
-def render_pdf(labels):
-    """Página 30×51 mm. El texto va a lo largo del avance. Sin marcas de corte."""
+# v767: márgenes del 30330 (mismo largo 51 mm) aplicados a la página Custom 30x51.
+# El borde no imprimible grande (~5.9 mm) está en la punta de los 51 mm; por eso se cortaba la SO.
+CLIENTES_MARGINS_PT = (4.08, 4.32, 2.88, 16.32)  # izq, abajo, der, arriba
+CLIENTES_SAFE_PAD_PT = 2.0
+
+
+def clientes_rot_cm(rot, page_w, page_h):
+    """Matriz PDF que gira el diseño 0/90/180/270° antihorario alrededor del centro de la página."""
+    rot = int(rot or 0)
+    if rot not in (0, 90, 180, 270):
+        rot = 0
+    cx, cy = page_w / 2.0, page_h / 2.0
+    if rot == 90:
+        return 0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx
+    if rot == 180:
+        return -1.0, 0.0, 0.0, -1.0, page_w, page_h
+    if rot == 270:
+        return 0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy
+    return 1.0, 0.0, 0.0, 1.0, 0.0, 0.0
+
+
+def clientes_fit_cm(rot, page_w, page_h):
+    """Tras el giro, escala (<=1) y centra el diseño en el área imprimible. No cambia el sentido relativo de las franjas."""
+    ml, mb, mr, mt = CLIENTES_MARGINS_PT
+    pad = CLIENTES_SAFE_PAD_PT
+    ix0, iy0 = ml + pad, mb + pad
+    ix1, iy1 = page_w - mr - pad, page_h - mt - pad
+    rot = int(rot or 0)
+    if rot in (90, 270):
+        dw, dh = page_h, page_w
+    else:
+        dw, dh = page_w, page_h
+    iw, ih = ix1 - ix0, iy1 - iy0
+    sc = min(iw / dw, ih / dh, 1.0)
+    # colocar el rectángulo girado (tamaño sc*dw x sc*dh) centrado en el área
+    e = (ix0 + ix1) / 2.0 - sc * (dw / 2.0)
+    f = (iy0 + iy1) / 2.0 - sc * (dh / 2.0)
+    return sc, 0.0, 0.0, sc, e, f
+
+
+def clientes_wrap_cm(rot, page_w, page_h):
+    """fit ∘ rot. En PDF se escribe fit y luego rot (la más cercana al contenido se aplica primero)."""
+    rot = int(rot or 0)
+    if rot not in (0, 90, 180, 270):
+        rot = 0
+    ra, rb, rc, rd, re, rf = clientes_rot_cm(rot, page_w, page_h)
+    if rot == 0:
+        # rot=0: solo encaje en el área imprimible (corrige el corte de la SO), sin girar.
+        return clientes_fit_cm(0, page_w, page_h)
+    # Para rot≠0: giro alrededor del centro y después encaje.
+    # El encaje de 90/270 usa dw,dh intercambiados; se aplica DESPUÉS del giro,
+    # sobre coordenadas ya giradas. Tras girar 90, el contenido ocupa el recuadro
+    # centrado de tamaño (h, w). El fit se calcula sobre la página ya girada
+    # midiendo el recuadro original rotado.
+    fa, fb, fc, fd, fe, ff = clientes_fit_cm(rot, page_w, page_h)
+    # compose fit * rot: x' = fit(rot(x))
+    a = fa * ra + fc * rb
+    b = fb * ra + fd * rb
+    c = fa * rc + fc * rd
+    d = fb * rc + fd * rd
+    e = fa * re + fc * rf + fe
+    f = fb * re + fd * rf + ff
+    return a, b, c, d, e, f
+
+
+def render_pdf(labels, rot=180):
+    """Página 30×51 mm. v4: giro 180° + texto en la franja ancha (~20 mm) y código en la angosta (~10 mm),
+    encajado en el ImageableArea. rot=0/90/180/270 (CLIENTES_ROT); el diseño aprobado usa 180."""
     width = round(_mm(PAGE_W_MM), 2)
     height = round(_mm(PAGE_H_MM), 2)
     contents = []
@@ -402,7 +491,10 @@ def render_pdf(labels):
         parts.append(b"ET")
         for x, y, w, h in code128_bars(lay["sku"], lay["logic_w"], lay["bar_y"], lay["bar_h"]):
             parts.append(("%.2f %.2f %.2f %.2f re f" % (y, _mm(PAGE_H_MM) - (x + w), h, w)).encode("ascii"))
-        contents.append(b"\n".join(parts))
+        blob = b"\n".join(parts)
+        a, b, c, d, e, f = clientes_wrap_cm(rot, width, height)
+        blob = (b"q %.5f %.5f %.5f %.5f %.5f %.5f cm\n" % (a, b, c, d, e, f)) + blob + b"\nQ"
+        contents.append(blob)
 
     objects = []
 
@@ -627,16 +719,21 @@ def es_hoja(labels):
     return page == "PageSize=w167h288"
 
 
-def render_job_pdf(labels, hoja_rot="ccw"):
+def render_job_pdf(labels, hoja_rot="ccw", clientes_rot=180):
     labs = labels or []
     page, slot, title = cups_pagesize_slot(labs)
     if page == "PageSize=w167h288":
         return render_hoja_cups(labs, rot=hoja_rot), page, slot, title
-    return render_pdf(labs), page, slot, title
+    return render_pdf(labs, rot=clientes_rot), page, slot, title
 
 
 # --- b761: hoja de destino = diseno apaisado 102x57 del portal (hoja-destino.js), girado
 # dentro de la pagina vertical w167h288 del PPD (rollo izquierdo). HOJA_ROT=ccw|cw. ---
+def rgb_solid_black(rgb):
+    """El amarillo del logo Minecore no marca en térmico. Todo el color a negro sólido; se conserva el alfa."""
+    return b"\x00" * len(rgb)
+
+
 def png_rgba(data):
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     pos = 8; idat = b""; pal = None; trns = None
@@ -822,14 +919,14 @@ def draw_hoja(c, d, have_logo):
     c.line(m, head_line, HD_W - m, head_line, (180, 188, 196), 0.2 * HD_PT)
     # --- pie: linea, fila OV/OC/Factura/CAJA, remitente debajo ---
     fy = HD_H - 12.6
-    rem_size = 5.0
-    rem_base = HD_H - 1.5
+    rem_size = 6.2  # b767: un poco mas grande (el de 5 pt se leia chico)
+    rem_base = HD_H - 1.75
     c.line(m, fy, HD_W - m, fy, (180, 188, 196), 0.2 * HD_PT)
-    rs, rl, rlh = fit_lines(REMITENTE, False, rem_size, 3.2, HD_W - 2 * m, 3)
+    rs, rl, rlh = fit_lines(REMITENTE, False, rem_size, 4.0, HD_W - 2 * m, 3.6)
     c.text(rl[0] or REMITENTE, HD_W / 2.0, rem_base, rs, False, (50, 58, 68), "center")
     # --- bloques del destinatario ---
     blocks = []
-    blocks.append({"kind": "label", "size": 5.0, "lines": [u"DESTINATARIO"], "asc": 1.8, "step": 0.0, "desc": 0.0})
+    blocks.append({"kind": "label", "size": 6.5, "lines": [u"DESTINATARIO"], "asc": 2.4, "step": 0.0, "desc": 0.0})
     ns, nl, nlh = fit_lines(u_text(d.get("nombre")) or u"\u2014", True, 16, 7, HD_W - 2 * m, 16)
     blocks.append({"kind": "name", "size": ns, "lines": nl, "asc": nlh, "step": drawn_lh(ns), "desc": ns * 0.21 / HD_PT})
     meta = []
@@ -911,6 +1008,7 @@ def build_pdf(contents, page_w_pt, page_h_pt, logo, rotate_cm=None):
     img_id = smask_id = None
     if logo:
         w, h, rgb, alpha = png_rgba(logo)
+        rgb = rgb_solid_black(rgb)
         zr = zlib.compress(rgb, 9)
         za = zlib.compress(alpha, 9)
         smask_id = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n" % (w, h, len(za)) + za + b"\nendstream")
@@ -1019,17 +1117,12 @@ LAST_LP = {"text": ""}
 
 
 def _lp_argv(queue, title, size_opt, slot, path):
-    """Clientes: mismo tamaño que la Wireless (Custom 30x51 mm = 85.04x144.57 pt),
-    mas InputSlot=Right. orientation-requested=3 y fitplot=false evitan que CUPS gire
-    o encaje el PDF. No se usa w54h144.1 (30330, 19 mm): recorta el diseño de 30 mm."""
+    """Clientes: mismo tamaño que la Wireless (Custom 30x51 mm = 85.04x144.57 pt)
+    mas InputSlot=Right. El giro lo hace el PDF (CLIENTES_ROT), no opciones CUPS.
+    No se usa w54h144.1 (30330, 19 mm): recorta el diseño de 30 mm."""
     if size_opt.startswith("media="):
-        argv = ["lp", "-d", queue, "-t", title, "-o", size_opt, "-o", "InputSlot=" + slot]
-    else:
-        argv = ["lp", "-d", queue, "-t", title, "-o", "InputSlot=" + slot, "-o", size_opt]
-    if size_opt in CLIENTES_SIZES:
-        argv.extend(["-o", "orientation-requested=3", "-o", "fitplot=false"])
-    argv.append(path)
-    return argv
+        return ["lp", "-d", queue, "-t", title, "-o", size_opt, "-o", "InputSlot=" + slot, path]
+    return ["lp", "-d", queue, "-t", title, "-o", "InputSlot=" + slot, "-o", size_opt, path]
 
 
 def _note_lp(lines):
@@ -1124,7 +1217,7 @@ def step(transport, queue, run, cfg=None):
             "cups_job_id": "",
         })
         return {"did": "rejected", "submitted": False, "lp": 0}
-    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw")
+    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw", cfg.get("clientes_rot") if cfg.get("clientes_rot") is not None else 180)
     LAST_LP["text"] = ""
     result = submit(queue, pdf, run, pagesize, slot, title)
     lp_detail = ("job " + str(job.get("id") or "")[:8] + " | " + BRIDGE_VERSION + "\n" + (LAST_LP["text"] or "(lp no se ejecutó)"))[:1500]

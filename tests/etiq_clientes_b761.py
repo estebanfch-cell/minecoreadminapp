@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
-"""b761: Clientes en la Twin Turbo = mismo PDF 30x51 y mismas opciones lp que el puente
-CUPS viejo de la Wireless (bridge-cups-clientes.py), mas -o InputSlot=Right.
-El codigo de barras queda en la franja 1,3-7,5 mm (pieza de abajo del corte).
-La hoja de destino queda retenida en el puente (sin lp) hasta la version buena.
+"""b761/b767: Clientes Twin Turbo. PageSize Custom.85.04x144.57 + InputSlot=Right.
+v4: el PDF ya no es identico al de la Wireless (giro 180, codigo en la franja angosta).
 CUPS simulado: no imprime, no habla con Supabase."""
 from __future__ import print_function
 
@@ -74,26 +72,35 @@ def lp_calls(rec):
 
 
 class ClientesB761(unittest.TestCase):
-    def test_pdf_identico_al_puente_viejo(self):
+    def test_pdf_v4_mismo_tamano_no_identico_al_viejo(self):
+        """b767: el PDF de Clientes ya no es identico al de la Wireless (giro 180 + franjas + IA)."""
         for fields in CASES:
             labs = labels(fields)
             ref = old.render_pdf(labs)
             got, media, slot, title = bridge.render_job_pdf(labs)
-            self.assertEqual(got, ref, fields["sku"])
+            self.assertNotEqual(got, ref, fields["sku"])
             self.assertIn(b"/MediaBox [0 0 85.04 144.57]", got)
             self.assertEqual(media, "PageSize=Custom.85.04x144.57")
             self.assertEqual(slot, "Right")
             self.assertEqual(title, "Minecore-clientes")
 
-    def test_barcode_en_la_pieza_de_abajo(self):
+    def test_barcode_en_la_pieza_angosta(self):
+        """Tras el giro 180, el codigo queda en la franja angosta (~20-30 mm)."""
+        import pymupdf
         for fields in CASES:
             labs = labels(fields)
             lo_ref, hi_ref = barcode_band_mm(old.render_pdf(labs))
-            lo, hi = barcode_band_mm(bridge.render_job_pdf(labs)[0])
             self.assertAlmostEqual(lo_ref, 1.30, places=2)
             self.assertAlmostEqual(hi_ref, 7.50, places=2)
-            self.assertAlmostEqual(lo, lo_ref, places=2)
-            self.assertAlmostEqual(hi, hi_ref, places=2)
+            page = pymupdf.open(stream=bridge.render_job_pdf(labs)[0], filetype="pdf")[0]
+            xs = []
+            for kind, r in page.get_bboxlog():
+                if kind == "fill-path":
+                    xs += [r[0] * PT_MM, r[2] * PT_MM]
+            self.assertTrue(xs, fields["sku"])
+            self.assertGreater(min(xs), 19.0, fields["sku"])
+            self.assertLess(max(xs), 30.0, fields["sku"])
+            self.assertLess(max(xs) - min(xs), 12.0)
 
     def test_opciones_lp_custom_en_puntos_mas_inputslot_right(self):
         # b762: mismo tamano fisico que el puente viejo (30x51 mm = 85.04x144.57 pt),
@@ -104,7 +111,7 @@ class ClientesB761(unittest.TestCase):
         bridge.submit("DYMO_BODEGA_Twin_Turbo", pdf, rec_new, media, slot, title)
         n = lp_calls(rec_new)
         self.assertEqual(n, [["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
-                              "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57", "-o", "orientation-requested=3", "-o", "fitplot=false"]])
+                              "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"]])
         self.assertAlmostEqual(85.04 * 25.4 / 72.0, 30.0, places=2)
         self.assertAlmostEqual(144.57 * 25.4 / 72.0, 51.0, places=2)
         self.assertNotIn("w54h144.1", " ".join(n[0]))
@@ -123,7 +130,7 @@ class ClientesB761(unittest.TestCase):
         self.assertTrue(out["submitted"])
         n = lp_calls(rec)[0]
         self.assertEqual(n, ["lp", "-d", "DYMO_BODEGA_Twin_Turbo", "-t", "Minecore-clientes",
-                             "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57", "-o", "orientation-requested=3", "-o", "fitplot=false"])
+                             "-o", "InputSlot=Right", "-o", "PageSize=Custom.85.04x144.57"])
 
     def test_fallback_solo_si_lp_falla_sin_id(self):
         class FailFirst(Recorder):
