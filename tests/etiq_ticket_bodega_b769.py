@@ -78,6 +78,8 @@ class TicketBodega(unittest.TestCase):
                   "MCOR-01.11 BOMBAS DE AGUA", "MCOR-01.11.2 BOMBA 435"):
             self.assertIn(s, t)
         self.assertNotIn("GROUP GLOBAL", t)
+        # El código de barras y su texto son el SKU, no el EAN que viene en fields.barcode.
+        self.assertNotIn("0426060007504", t)
 
     def test_casos_limite(self):
         for kw in ({"foto_png": "", "qr": []}, {"foto_png": "@@@"}, {"barcode": ""},

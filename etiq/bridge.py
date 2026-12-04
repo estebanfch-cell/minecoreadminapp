@@ -1441,7 +1441,8 @@ def draw_ticket_bodega(c, d, images):
     _tb_text_box(c, u"CANTIDAD", cx0, top + 9.6, cx1, top + 12.6, False, 8.5, 6)
     _tb_rect(c, cx0 + 1.5, top + 13.0, cx1 - 1.5, top + 23.5, 0.8)
     _tb_text_box(c, d.get("sku"), cx0, top + 24.0, cx1, top + 30.6, True, 17, 9)
-    bc = u_text(d.get("barcode")).strip() or u_text(d.get("sku")).strip()
+    # Igual que el ticket de Clientes y la foto de EFCH: el código de barras y el texto debajo son el SKU (MCOR…), no el EAN.
+    bc = u_text(d.get("sku")).strip()
     if bc:
         _tb_code128(c, bc, cx0, top + 31.0, cx1 - cx0, 6.8)
         _tb_text_box(c, bc, cx0, top + 38.0, cx1, bot, False, 7, 5)
