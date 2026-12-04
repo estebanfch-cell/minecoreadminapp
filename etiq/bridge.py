@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Puente saliente a ventas-api y a la DYMO LabelWriter 450 Twin Turbo
-(Connect: rollo izquierdo Bodega/hoja 57x102, derecho Clientes 19x51).
-Respaldo del puente CUPS solo-clientes: bridge-cups-clientes.py.
+"""Puente saliente a ventas-api y a la DYMO LabelWriter 450 Twin Turbo.
+CUPS solamente (sin DYMO Connect). InputSlot Left = Bodega/hoja 57x102 (30256),
+InputSlot Right = Clientes 19x51 (30330). PPD lw450tt.ppd.
 
 Corre en Python 2.7.16 (el de Catalina) o en un Python 3 real.
 No abre puertos, no imprime el token y no habla con portal-api.
 """
 
+
 from __future__ import print_function
+BRIDGE_VERSION = "cups-tt-760"
 
 import io
 import json
@@ -85,12 +87,11 @@ def load_config(path):
     queue = data.get("CUPS_QUEUE", "")
     if len(token) < 16:
         raise ValueError("falta BRIDGE_TOKEN")
-    via = (data.get("PRINT_VIA") or "dymo_connect").strip().lower()
-    if via not in ("dymo_connect", "cups"):
-        via = "dymo_connect"
-    if via == "cups" and not QUEUE_RX.match(queue or ""):
-        raise ValueError("CUPS_QUEUE vacío o inválido")
-    if queue and not QUEUE_RX.match(queue):
+    # b760: solo CUPS. Si la cola no está en el conf, usamos la Twin Turbo USB.
+    via = "cups"
+    if not QUEUE_RX.match(queue or ""):
+        queue = "DYMO_BODEGA_Twin_Turbo"
+    if not QUEUE_RX.match(queue):
         raise ValueError("CUPS_QUEUE inválido")
     base = resolve_base(data.get("API_BASE") or ("https://%s/functions/v1/ventas-api" % ALLOWED_HOSTS[0]))
     printer = data.get("DYMO_PRINTER") or "DYMO BODEGA Twin Turbo"
@@ -767,15 +768,161 @@ def parse_cups_id(text):
     return match.group(1) if match else ""
 
 
-def submit(queue, pdf_bytes, run):
+def cups_diag(queue, run):
+    """lpoptions -p COLA -l, solo lectura. No imprime."""
     if not QUEUE_RX.match(queue or ""):
+        return ""
+    try:
+        code, out, err = run(["lpoptions", "-p", queue, "-l"], 15)
+    except Exception:
+        return ""
+    text = ((out or "") + "\n" + (err or "")).strip()
+    if len(text) > 3500:
+        text = text[:3500]
+    return text
+
+
+def cups_pagesize_slot(labels):
+    """Nombres del PPD oficial lw450tt.ppd: InputSlot Left/Right, PageSize 30330/30256."""
+    labels = labels or []
+    lab = labels[0] if labels else {}
+    profile = ""
+    width = height = 0.0
+    roll = ""
+    if isinstance(lab, dict):
+        profile = str(lab.get("profile") or "").lower()
+        roll = str(lab.get("twin_turbo_roll") or "")
+        try:
+            width = float(lab.get("width_mm"))
+        except (TypeError, ValueError):
+            width = 0.0
+        try:
+            height = float(lab.get("height_mm"))
+        except (TypeError, ValueError):
+            height = 0.0
+    is_hoja = (
+        profile in ("hoja_destino", "bodega")
+        or (abs(width - 102.0) <= 0.5 and abs(height - 57.0) <= 0.5)
+    )
+    if is_hoja:
+        slot = "Left"
+        if roll in ("Left", "Right", "Auto"):
+            slot = roll
+        return "w167h288", slot, "Minecore-hoja"
+    slot = "Right"
+    if roll in ("Left", "Right", "Auto"):
+        slot = roll
+    return "w54h144.1", slot, "Minecore-clientes"
+
+
+def render_job_pdf(labels):
+    labs = labels or []
+    page, slot, title = cups_pagesize_slot(labs)
+    if page == "w167h288":
+        return render_hoja_pdf(labs), page, slot, title
+    return render_pdf(labs), page, slot, title
+
+
+def render_hoja_pdf(labels):
+    """PDF 167x288 pt = PageSize 30256 (aprox. 57x102 mm)."""
+    width, height = 167.0, 288.0
+    contents = []
+    for lab in labels or []:
+        fields = (lab or {}).get("fields") or {}
+        nombre = u_text(fields.get("nombre") or "")
+        cedula = u_text(fields.get("cedula") or "")
+        tel = u_text(fields.get("telefono") or "")
+        lugar = u_text(fields.get("lugar") or "")
+        ov = u_text(fields.get("ov") or "")
+        po = u_text(fields.get("po") or "")
+        n = u_text(fields.get("caja_n") or "1")
+        m = u_text(fields.get("caja_m") or "1")
+        rem = u"Minecore S.A.S.  ·  RUC 1793194965001  ·  Tel. +593 99 726 3425"
+        meta = []
+        if cedula:
+            meta.append(u"Cedula / RUC " + cedula)
+        if tel:
+            meta.append(u"Tel. " + tel)
+        meta_s = u"   ·   ".join(meta)
+        caja = u"CAJA  %s de %s" % (n, m)
+        parts = [b"BT", b"/F2 9 Tf", b"1 0 0 1 12 270 Tm (" + pdf_escape(rem) + b") Tj"]
+        parts += [b"/F2 8 Tf", b"1 0 0 1 12 252 Tm (" + pdf_escape(u"DESTINATARIO") + b") Tj"]
+        parts += [b"/F2 22 Tf", b"1 0 0 1 12 228 Tm (" + pdf_escape(nombre or u"—") + b") Tj"]
+        y = 198
+        if meta_s:
+            parts += [b"/F1 11 Tf", b"1 0 0 1 12 %.2f Tm (" % y + pdf_escape(meta_s) + b") Tj"]
+            y -= 16
+        if lugar:
+            parts += [b"/F1 11 Tf", b"1 0 0 1 12 %.2f Tm (" % y + pdf_escape(lugar) + b") Tj"]
+            y -= 16
+        parts += [b"/F2 11 Tf", b"1 0 0 1 12 28 Tm (" + pdf_escape(u"OV  " + (ov or u"—")) + b") Tj"]
+        parts += [b"1 0 0 1 12 14 Tm (" + pdf_escape(u"OC  " + (po or u"—") + u"    " + caja) + b") Tj", b"ET"]
+        contents.append(b"\n".join(parts))
+    objects = []
+    def add(blob):
+        objects.append(blob)
+        return len(objects)
+    font_id = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    bold_id = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    page_ids = []
+    content_ids = []
+    for blob in contents:
+        content_ids.append(add(b"<< /Length %d >>\nstream\n" % len(blob) + blob + b"\nendstream"))
+    for cid in content_ids:
+        page = (
+            "<< /Type /Page /Parent 0 0 R /MediaBox [0 0 %.2f %.2f] "
+            "/Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> /Contents %d 0 R >>"
+            % (width, height, font_id, bold_id, cid)
+        ).encode("ascii")
+        page_ids.append(add(page))
+    kids = " ".join("%d 0 R" % i for i in page_ids)
+    pages_id = add(("<< /Type /Pages /Count %d /Kids [%s] >>" % (len(page_ids), kids)).encode("ascii"))
+    fixed = []
+    for obj in objects:
+        if obj.startswith(b"<< /Type /Page "):
+            obj = obj.replace(b"/Parent 0 0 R", ("/Parent %d 0 R" % pages_id).encode("ascii"), 1)
+        fixed.append(obj)
+    objects = fixed
+    catalog_id = add(("<< /Type /Catalog /Pages %d 0 R >>" % pages_id).encode("ascii"))
+    out = [b"%PDF-1.4\n"]
+    offsets = [0]
+    pos = len(out[0])
+    i = 1
+    while i <= len(objects):
+        rec = b"%d 0 obj\n" % i + objects[i - 1] + b"\nendobj\n"
+        offsets.append(pos)
+        out.append(rec)
+        pos += len(rec)
+        i += 1
+    xref = pos
+    out.append(b"xref\n0 %d\n" % (len(objects) + 1))
+    out.append(b"0000000000 65535 f \n")
+    i = 1
+    while i <= len(objects):
+        out.append(("%010d 00000 n \n" % offsets[i]).encode("ascii"))
+        i += 1
+    out.append(("trailer<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, catalog_id, xref)).encode("ascii"))
+    return b"".join(out)
+
+
+def submit(queue, pdf_bytes, run, pagesize, slot, title):
+    if not QUEUE_RX.match(queue or ""):
+        return {"outcome": "send_error", "cups_job_id": None}
+    if pagesize not in ("w54h144.1", "w167h288"):
+        return {"outcome": "send_error", "cups_job_id": None}
+    if slot not in ("Left", "Right", "Auto"):
         return {"outcome": "send_error", "cups_job_id": None}
     fd, path = tempfile.mkstemp(prefix="mc-etiq-", suffix=".pdf")
     try:
         os.write(fd, pdf_bytes)
         os.close(fd)
         fd = None
-        argv = ["lp", "-d", queue, "-t", "Minecore-clientes", "-o", "media=Custom.30x51mm", path]
+        argv = [
+            "lp", "-d", queue, "-t", title,
+            "-o", "InputSlot=" + slot,
+            "-o", "PageSize=" + pagesize,
+            path,
+        ]
         try:
             code, out, err = run(argv, 30)
         except Exception as exc:
@@ -802,17 +949,22 @@ def submit(queue, pdf_bytes, run):
 
 
 def step(transport, queue, run, cfg=None):
-    """Una vuelta. En Connect, como máximo un trabajo (varias etiquetas del mismo job).
-    Un resultado ambiguo no dispara otro envío. dry_run no llama a PrintLabel."""
+    """Una vuelta CUPS. Un resultado ambiguo no dispara otro envío. dry_run no llama a lp."""
     cfg = cfg or {}
-    via = (cfg.get("print_via") or "dymo_connect")
-    if via == "dymo_connect":
-        online = connect_online(cfg)
-    else:
-        online = cups_online(queue, run)
-    transport("heartbeat", {"printer_online": bool(online)})
+    if not queue:
+        queue = "DYMO_BODEGA_Twin_Turbo"
+    online = cups_online(queue, run)
+    beat = {
+        "printer_online": bool(online),
+        "cups_queue": queue,
+        "bridge_version": BRIDGE_VERSION,
+        "cups_diag": cups_diag(queue, run),
+    }
+    transport("heartbeat", beat)
     if not online:
         return {"did": "printer_offline", "submitted": False, "lp": 0}
+    if cfg.get("dry_run"):
+        return {"did": "dry_run", "submitted": False, "lp": 0}
     claimed = transport("claim", {}) or {}
     job = claimed.get("job")
     if not job:
@@ -825,12 +977,8 @@ def step(transport, queue, run, cfg=None):
             "cups_job_id": "",
         })
         return {"did": "rejected", "submitted": False, "lp": 0}
-    if via == "dymo_connect":
-        result = connect_print_job(cfg, job.get("labels") or [])
-        lp = 0
-    else:
-        result = submit(queue, render_pdf(job["labels"]), run)
-        lp = 1
+    pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [])
+    result = submit(queue, pdf, run, pagesize, slot, title)
     transport("report", {
         "job_id": job.get("id"),
         "attempt_id": claimed.get("attempt_id"),
@@ -841,7 +989,7 @@ def step(transport, queue, run, cfg=None):
         "did": result["outcome"],
         "submitted": result["outcome"] == "accepted",
         "cups_job_id": result.get("cups_job_id"),
-        "lp": lp,
+        "lp": 1,
         "physically_printed": False,
     }
 

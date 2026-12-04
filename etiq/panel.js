@@ -66,6 +66,7 @@
   function texto(st, info) {
     info = info || {};
     if (st === 'servicio_no_publicado' && info.vincular) return 'No se obtuvo el código. El servidor no aceptó la solicitud. No se vinculó el iMac y no se imprimió nada.';
+    if (st === 'retenido') return 'Retenido. No se imprimirá hasta que lo confirmes. No vuelvas a pulsar Imprimir: el trabajo ya está guardado.';
     if (st === 'en_cola' || st === 'puente_desconectado' || st === 'impresora_offline') return 'En cola';
     if (st === 'ambiguo') return 'Sin confirmar';
     if (st === 'aceptado_cups') return 'Enviada a impresora';
@@ -141,6 +142,7 @@
     if (err === 'entrada_rechazada' || r.code === 'entrada_rechazada') return 'entrada_rechazada';
     var d = interpret(r);
     if (d.state === 'aceptado_cups' || d.state === 'error_envio' || d.state === 'ambiguo') return d.state;
+    if (r.job && r.job.status === 'held') return 'retenido';
     if (r.job && (r.job.status === 'queued' || r.job.status === 'claimed')) return 'en_cola';
     if (d.state === 'en_cola' || d.state === 'puente_desconectado' || d.state === 'impresora_offline') return 'en_cola';
     return d.state || 'servicio_no_publicado';
@@ -152,7 +154,7 @@
         n += 1;
         post('etiq_status', { job_id: jobId }, 15000).then(function (r) {
           var st = estadoRes(r);
-          if (st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' || n >= 15 || Date.now() - t0 > 45000) {
+          if (st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' || st === 'retenido' || n >= 15 || Date.now() - t0 > 45000) {
             resolve(st === 'aceptado_cups' || st === 'error_envio' || st === 'ambiguo' ? st : 'en_cola');
             return;
           }
@@ -334,6 +336,7 @@
     else if (job.status === 'ambiguous') st = 'ambiguo';
     else if (res.bridge === 'desconectado') st = 'puente_desconectado';
     else if (res.printer === 'offline') st = 'impresora_offline';
+    else if (job.status === 'held') st = 'retenido';
     else if (job.status === 'queued' || job.status === 'claimed') st = 'en_cola';
     return { state: st, sent: true, job_id: job.id || null, cups_job_id: job.cups_job_id || null, duplicate: !!res.duplicate, physically_printed: false };
   }

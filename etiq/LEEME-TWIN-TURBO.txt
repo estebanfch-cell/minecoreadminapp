@@ -1,3 +1,5 @@
+b760: el puente Twin Turbo imprime solo por CUPS (InputSlot Left/Right), sin DYMO Connect. Mismo one-liner.
+
 Instalación en una línea (iMac de bodega, macOS antiguo / Catalina).
 En Terminal, pega exactamente esto. Reutiliza el token que ya está en esa Mac
 (no viaja en el comando ni en estos archivos). No imprime una etiqueta de prueba.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Actualiza el puente Minecore al Twin Turbo (DYMO Connect) en la iMac de bodega.
+# Actualiza el puente Minecore al Twin Turbo (CUPS, sin DYMO Connect) en la iMac de bodega.
 # Pensado para: curl -fsSL https://portal.minecore.ec/etiq/actualizar-twinturbo.sh | /bin/bash
 # Bash 3.2 / Catalina. Reutiliza ~/.minecore-dymo/bridge.conf (el token no se descarga ni se imprime).
 # Guarda el puente anterior en ~/.minecore-dymo/rollback-FECHA/. No imprime etiquetas de prueba.
@@ -85,9 +85,8 @@ def upsert(text, key, value):
     if not found:
         out.append("%s=%s" % (key, value))
     return "\n".join(out) + "\n"
-raw = upsert(raw, "PRINT_VIA", "dymo_connect")
-raw = upsert(raw, "DYMO_PRINTER", "DYMO BODEGA Twin Turbo")
-raw = upsert(raw, "DYMO_CONNECT", "https://127.0.0.1:41951")
+raw = upsert(raw, "PRINT_VIA", "cups")
+raw = upsert(raw, "CUPS_QUEUE", "DYMO_BODEGA_Twin_Turbo")
 raw = upsert(raw, "DRY_RUN", "0")
 io.open(path, "w", encoding="utf-8").write(raw)
 os.chmod(path, 0o600)
@@ -113,8 +112,8 @@ cat > "$PLIST" <<PL
 PL
 launchctl unload "$PLIST" >/dev/null 2>&1 || true
 launchctl load "$PLIST"
-say "Puente Twin Turbo cargado (DYMO Connect, sin trabajo de prueba)."
-say "Deja DYMO Connect abierto. Rollo IZQUIERDO = Bodega / hoja 57x102. Rollo DERECHO = Clientes 19x51."
-say "La primera prueba fisica la hace EFCH desde el portal: una etiqueta de cada lado."
+say "Puente Twin Turbo cargado (CUPS, sin DYMO Connect, sin trabajo de prueba)."
+say "Cola: DYMO_BODEGA_Twin_Turbo. Rollo IZQUIERDO = Bodega / hoja 57x102 (InputSlot=Left, 30256). Rollo DERECHO = Clientes 19x51 (InputSlot=Right, 30330)."
+say "No hace falta abrir DYMO Connect. La primera prueba fisica la hace EFCH desde el portal, cuando lo confirme (hay un trabajo retenido)."
 say "Para volver atras:"
 say "curl -fsSL https://portal.minecore.ec/etiq/revertir-twinturbo.sh | /bin/bash"
