@@ -1,0 +1,6 @@
+[
+ {"name":"sin-oc-sin-factura","form":{"ov":"PRUEBA-SO-000101","po":"","factura":"","nombre":"Comercial Andina Demo Cia. Ltda.","cedula":"1790000000001","telefono":"+593 99 000 0000","lugar":"Av. Ejemplo N12-34 y Calle Ficticia, Ambato, Tungurahua, Ecuador","n":1,"m":2}},
+ {"name":"con-oc-con-factura","form":{"ov":"PRUEBA-SO-000102","po":"OC-DEMO-45821","factura":"001-002-000123456","nombre":"Comercial Andina Demo Cia. Ltda.","cedula":"1790000000001","telefono":"+593 99 000 0000","lugar":"Av. Ejemplo N12-34 y Calle Ficticia, Ambato, Tungurahua, Ecuador","n":2,"m":2}},
+ {"name":"signos-como-vacio","form":{"ov":"PRUEBA-SO-000103","po":"?","factura":"—","nombre":"Destino de Prueba","cedula":"","telefono":"","lugar":"Km 5 via ficticia","n":1,"m":1}},
+ {"name":"nombre-largo","form":{"ov":"PRUEBA-SO-000104","po":"OC-DEMO-99","factura":"","nombre":"Cooperativa de Transportes y Servicios Logísticos del Sur Oriente Compañía Limitada Sucursal Zamora Chinchipe","cedula":"1990000000001","telefono":"+593 98 111 2222","lugar":"Av. Ficticia de los Conquistadores S/N y Pasaje Largo de Prueba, Sector Industrial Norte, Parroquia El Pangui, Zamora Chinchipe, Ecuador","n":1,"m":3}}
+]

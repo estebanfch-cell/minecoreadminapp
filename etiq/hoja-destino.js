@@ -204,6 +204,7 @@
       pintarRecs();
       elegir('empresa');
       setVal('hd-po', r.po);
+      destMem.factura = limpio(r.factura);
       if (r.ov) setVal('hd-ov', r.ov);
       var m = parseInt(r.cajas, 10);
       if (m > 1) {
@@ -214,6 +215,10 @@
     }).catch(function (e) {
       st((e && e.message) || 'No se pudieron cargar los datos de la OV.', true);
     });
+  }
+  function limpio(v) {
+    var t = String(v == null ? '' : v).trim();
+    return (t === '?' || t === '—' || t === '-' || t === '–') ? '' : t;
   }
   function entero(v, min) {
     var n = parseInt(v, 10);
@@ -228,6 +233,7 @@
       ov: val('hd-ov'),
       so: val('hd-so'),
       po: val('hd-po'),
+      factura: destMem.factura || '',
       titulo: val('hd-titulo'),
       receptor_id: (function () {
         var sel = root.document.getElementById('hd-rec');
@@ -342,7 +348,12 @@
     var fy = H - 9.4;
     doc.setDrawColor(180, 188, 196);
     doc.line(m, fy, W - m, fy);
-    var colW = (W - 2 * m) / 3;
+    /* b762: OV siempre; OC solo si existe; Factura solo si existe; CAJA siempre. Nunca «?» ni «—». */
+    var cols = [['OV', limpio(d.ov)]];
+    if (limpio(d.po)) cols.push(['OC del cliente', limpio(d.po)]);
+    if (limpio(d.factura)) cols.push(['Factura', limpio(d.factura)]);
+    cols.push(['CAJA', (d.n || 1) + ' de ' + (d.m || 1)]);
+    var colW = (W - 2 * m) / cols.length;
     function pie(x, title, value, align) {
       var t1 = fitLines(doc, title, 'helvetica', 'normal', 5, 3.5, colW - 0.6, 3.5);
       doc.setFont('helvetica', 'normal');
@@ -356,9 +367,10 @@
       doc.setTextColor(16, 24, 36);
       doc.text(t2.lines[0] || '—', tx, fy + 7.2, align ? { align: align } : undefined);
     }
-    pie(m, 'OV', d.ov || '—', 'left');
-    pie(m + colW, 'OC del cliente', d.po || '—', 'center');
-    pie(m + 2 * colW, 'CAJA', (d.n || 1) + ' de ' + (d.m || 1), 'right');
+    for (var ci = 0; ci < cols.length; ci++) {
+      var al = ci === 0 ? 'left' : (ci === cols.length - 1 ? 'right' : 'center');
+      pie(m + ci * colW, cols[ci][0], cols[ci][1], al);
+    }
   }
   function hacerPdf(form) {
     return Promise.all([loadJsPDF(), logoData()]).then(function (pack) {
@@ -367,7 +379,7 @@
       for (var n = form.n; n <= form.m; n++) {
         if (n > form.n) doc.addPage([W, H], 'landscape');
         dibujar(doc, {
-          ov: form.ov, po: form.po, nombre: form.nombre, cedula: form.cedula,
+          ov: form.ov, po: form.po, factura: form.factura, nombre: form.nombre, cedula: form.cedula,
           telefono: form.telefono, lugar: form.lugar, n: n, m: form.m
         }, logo);
       }
@@ -405,7 +417,7 @@
     var s = job && job.status;
     if (s === 'accepted_by_cups' || s === 'accepted') return 'Enviada al Twin Turbo (rollo izquierdo). Mira que salga el papel.';
     if (s === 'queued' || s === 'claimed') return 'En cola hacia la impresora de bodega…';
-    if (s === 'send_error') return 'El puente no pudo enviarla. ¿DYMO Connect está abierto en la iMac?';
+    if (s === 'send_error') return 'El puente de la iMac no pudo enviarla a la cola CUPS del Twin Turbo. Revisa que el puente esté corriendo y que la impresora esté encendida y con papel.';
     if (s === 'ambiguous') return 'El puente no confirmó la impresión. Revisa la impresora.';
     return s ? ('Estado: ' + s) : 'Enviada a la cola remota.';
   }
@@ -462,7 +474,7 @@
       return seguir(id);
     }).then(function (job) {
       var s = job && job.status;
-      if (s === 'sin_respuesta') st('Se encoló, pero no hubo confirmación del puente. Revisa DYMO Connect en la iMac.', true);
+      if (s === 'sin_respuesta') st('Se encoló, pero el puente de la iMac todavía no confirmó. Revisa que el puente esté corriendo en la iMac.', true);
       else st(tone(job), s === 'send_error');
       if (go) { go.disabled = false; go.textContent = 'Imprimir en bodega (rollo izquierdo)'; }
     }).catch(function (e) {

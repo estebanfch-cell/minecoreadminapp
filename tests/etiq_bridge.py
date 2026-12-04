@@ -266,7 +266,8 @@ class BridgeTest(unittest.TestCase):
 
         err, cups = once("error")
         self.assertEqual(err["outcome"], "send_error")
-        self.assertEqual(len([c for c in cups.calls if c[0] == "lp"]), 1)
+        # b762: Clientes prueba las formas del custom 30x51 (en puntos) solo si lp falla sin id.
+        self.assertEqual(len([c for c in cups.calls if c[0] == "lp"]), len(bridge.CLIENTES_SIZES))
         muddy, _ = once("muddy")
         self.assertEqual(muddy["outcome"], "ambiguous")
         both, _ = once("both")

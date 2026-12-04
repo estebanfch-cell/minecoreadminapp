@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-762"
+BRIDGE_VERSION = "cups-tt-763"
 
 import io
 import json
@@ -89,12 +89,13 @@ def load_config(path):
     queue = data.get("CUPS_QUEUE", "")
     if len(token) < 16:
         raise ValueError("falta BRIDGE_TOKEN")
-    # b760: solo CUPS. Si la cola no está en el conf, usamos la Twin Turbo USB.
+    # b762: solo CUPS. Si el conf no trae la línea CUPS_QUEUE, usamos la Twin Turbo USB;
+    # si la trae vacía o con un nombre inválido, se rechaza (no se cambia de cola en silencio).
     via = "cups"
-    if not QUEUE_RX.match(queue or ""):
+    if "CUPS_QUEUE" not in data:
         queue = "DYMO_BODEGA_Twin_Turbo"
-    if not QUEUE_RX.match(queue):
-        raise ValueError("CUPS_QUEUE inválido")
+    if not QUEUE_RX.match(queue or ""):
+        raise ValueError("CUPS_QUEUE vacío o inválido")
     base = resolve_base(data.get("API_BASE") or ("https://%s/functions/v1/ventas-api" % ALLOWED_HOSTS[0]))
     printer = data.get("DYMO_PRINTER") or "DYMO BODEGA Twin Turbo"
     connect = (data.get("DYMO_CONNECT") or "https://127.0.0.1:41951").rstrip("/")
@@ -452,267 +453,6 @@ def render_pdf(labels):
 
 
 
-# --- Twin Turbo / DYMO Connect (MD-50) ------------------------------------
-CONNECT_HOSTS = ("127.0.0.1", "localhost")
-FC = (
-    '<ForeColor Alpha="255" Red="0" Green="0" Blue="0"/>'
-    '<BackColor Alpha="0" Red="255" Green="255" Blue="255"/>'
-    '<LinkedObjectName></LinkedObjectName><Rotation>Rotation0</Rotation>'
-    '<IsMirrored>False</IsMirrored><IsVariable>False</IsVariable>'
-)
-
-
-def tw(mm):
-    return int(round(float(mm) / 25.4 * 1440))
-
-
-def xml_esc(text):
-    s = u_text(text)
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-
-
-def text_obj(name, text, x, y, w, h, size, bold=False, align="Left", family="Arial"):
-    b = "True" if bold else "False"
-    return (
-        '<ObjectInfo><TextObject><Name>%s</Name>%s'
-        '<HorizontalAlignment>%s</HorizontalAlignment>'
-        '<VerticalAlignment>Middle</VerticalAlignment>'
-        '<TextFitMode>ShrinkToFit</TextFitMode>'
-        '<UseFullFontHeight>True</UseFullFontHeight>'
-        '<Verticalized>False</Verticalized><StyledText><Element><String>%s</String>'
-        '<Attributes><Font Family="%s" Size="%s" Bold="%s" Italic="False" '
-        'Underline="False" Strikeout="False"/>'
-        '<ForeColor Alpha="255" Red="0" Green="0" Blue="0"/>'
-        '</Attributes></Element></StyledText></TextObject>'
-        '<Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
-        % (xml_esc(name), FC, align, xml_esc(text), family, int(size), b,
-           tw(x), tw(y), tw(w), tw(h))
-    )
-
-
-def image_obj(b64, x, y, w, h):
-    if not b64:
-        return ""
-    return (
-        '<ObjectInfo><ImageObject><Name>LOGO</Name>%s<Image>%s</Image>'
-        '<ScaleMode>Uniform</ScaleMode><BorderWidth>0</BorderWidth>'
-        '<BorderColor Alpha="255" Red="0" Green="0" Blue="0"/>'
-        '<HorizontalAlignment>Left</HorizontalAlignment>'
-        '<VerticalAlignment>Center</VerticalAlignment></ImageObject>'
-        '<Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
-        % (FC, b64, tw(x), tw(y), tw(w), tw(h))
-    )
-
-
-def barcode_obj(text, x, y, w, h):
-    if not text:
-        return ""
-    return (
-        '<ObjectInfo><BarcodeObject><Name>BC</Name>%s<Text>%s</Text>'
-        '<Type>Code128Auto</Type><Size>Small</Size>'
-        '<TextPosition>None</TextPosition>'
-        '<TextFont Family="Arial" Size="6" Bold="False" Italic="False" Underline="False"/>'
-        '<CheckSumFont Family="Arial" Size="8" Bold="False" Italic="False" Underline="False"/>'
-        '<TextAlignment>Center</TextAlignment><CheckSumAlignment>Center</CheckSumAlignment>'
-        '</BarcodeObject><Bounds X="%s" Y="%s" Width="%s" Height="%s"/></ObjectInfo>'
-        % (FC, xml_esc(text), tw(x), tw(y), tw(w), tw(h))
-    )
-
-
-def diecut(paper, w_mm, h_mm, inner):
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<DieCutLabel Version="8.0" Units="twips">'
-        '<PaperOrientation>Landscape</PaperOrientation><Id>Address</Id>'
-        '<PaperName>%s</PaperName>'
-        '<DrawCommands><RoundRectangle X="0" Y="0" Width="%s" Height="%s" Rx="180" Ry="180"/>'
-        '</DrawCommands>%s</DieCutLabel>'
-        % (xml_esc(paper), tw(h_mm), tw(w_mm), inner)
-    )
-
-
-def logo_b64():
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (
-        os.path.join(os.path.expanduser("~/.minecore-dymo"), "logo-login.png"),
-        os.path.join(here, "logo-login.png"),
-    ):
-        try:
-            if os.path.isfile(path):
-                with open(path, "rb") as handle:
-                    data = handle.read()
-                if not data:
-                    continue
-                try:
-                    import base64
-                    return base64.b64encode(data).decode("ascii")
-                except Exception:
-                    return ""
-        except Exception:
-            continue
-    return ""
-
-
-def xml_clientes(fields):
-    nombre = u_text((fields or {}).get("nombre"))
-    sku = u_text((fields or {}).get("sku"))
-    qty = u_text((fields or {}).get("qty"))
-    ov = u_text((fields or {}).get("ov"))
-    inner = (
-        text_obj("N", nombre, 1.2, 0.6, 48.6, 8.8, 9, True, "Center")
-        + text_obj("S", sku, 1.2, 9.6, 22, 3.6, 8, True, "Left")
-        + text_obj("Q", (u"\u00d7" + qty) if qty else "", 23.4, 9.6, 8, 3.6, 8, True, "Center")
-        + text_obj("O", ov, 31.6, 9.6, 18.2, 3.6, 7, False, "Right")
-        + barcode_obj((fields or {}).get("barcode") or sku, 1.2, 13.4, 48.6, 5.0)
-    )
-    return diecut("11355 Multi-Purpose", 51, 19, inner)
-
-
-def xml_hoja(fields):
-    f = fields or {}
-    nombre = u_text(f.get("nombre") or "")
-    cedula = u_text(f.get("cedula") or "")
-    tel = u_text(f.get("telefono") or "")
-    lugar = u_text(f.get("lugar") or "")
-    ov = u_text(f.get("ov") or "")
-    po = u_text(f.get("po") or "")
-    n = u_text(f.get("caja_n") or "1")
-    m = u_text(f.get("caja_m") or "1")
-    rem = "Minecore S.A.S.  \u00b7  RUC 1793194965001  \u00b7  Tel. +593 99 726 3425"
-    meta = []
-    if cedula:
-        meta.append("Cedula / RUC " + cedula)
-    if tel:
-        meta.append("Tel. " + tel)
-    inner = image_obj(logo_b64(), 2.0, 1.4, 22, 4.2)
-    inner += text_obj("R", rem, 25.0, 1.4, 75.0, 4.2, 6, False, "Left")
-    inner += text_obj("DT", "DESTINATARIO", 2.0, 6.4, 98.0, 3.0, 5, True, "Left")
-    inner += text_obj("N", nombre, 2.0, 9.4, 98.0, 14.5, 16, True, "Left")
-    inner += text_obj("M", "   \u00b7   ".join(meta), 2.0, 24.2, 98.0, 5.5, 8, False, "Left")
-    inner += text_obj("L", lugar, 2.0, 30.0, 98.0, 12.0, 8, False, "Left")
-    inner += text_obj("OV", "OV  " + (ov or "\u2014"), 2.0, 43.0, 33.0, 12.0, 8, True, "Left")
-    inner += text_obj("OC", "OC  " + (po or "\u2014"), 35.5, 43.0, 33.0, 12.0, 8, True, "Center")
-    inner += text_obj("CJ", "CAJA  " + n + " de " + m, 69.0, 43.0, 31.0, 12.0, 9, True, "Right")
-    return diecut("30256 Shipping", 102, 57, inner)
-
-
-def label_xml(lab):
-    profile = str((lab or {}).get("profile") or "").lower()
-    fields = (lab or {}).get("fields") or {}
-    if profile == "hoja_destino":
-        return xml_hoja(fields)
-    return xml_clientes(fields)
-
-
-def roll_for(lab):
-    preset = (lab or {}).get("twin_turbo_roll")
-    if preset in ("Left", "Right", "Auto"):
-        return preset
-    profile = str((lab or {}).get("profile") or "clientes").lower()
-    if profile in ("bodega", "hoja_destino"):
-        return "Left"
-    return "Right"
-
-
-def print_params_xml(lab):
-    copies = 1
-    try:
-        copies = int((lab or {}).get("copies") or 1)
-    except (TypeError, ValueError):
-        copies = 1
-    if copies < 1:
-        copies = 1
-    return (
-        "<LabelWriterPrintParams><Copies>%d</Copies>"
-        "<TwinTurboRoll>%s</TwinTurboRoll></LabelWriterPrintParams>"
-        % (copies, roll_for(lab))
-    )
-
-
-def connect_ssl():
-    try:
-        ctx = ssl._create_unverified_context()
-    except Exception:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-
-
-def connect_open(url, data=None, timeout=8):
-    req = Request(url, data=data)
-    if data is not None:
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    return urlopen(req, timeout=timeout, context=connect_ssl())
-
-
-def connect_host_ok(cfg):
-    host = urlsplit(cfg.get("dymo_connect") or "https://127.0.0.1:41951").hostname or ""
-    return host in CONNECT_HOSTS
-
-
-def connect_online(cfg):
-    """DYMO Connect en localhost y la cola Twin Turbo visible. No imprime."""
-    if not connect_host_ok(cfg):
-        return False
-    base = cfg.get("dymo_connect") or "https://127.0.0.1:41951"
-    wanted = u_text(cfg.get("dymo_printer") or "DYMO BODEGA Twin Turbo")
-    try:
-        resp = connect_open(base + "/DYMO/DLS/Printing/StatusConnected", timeout=4)
-        body = _text(resp.read())
-        if "true" not in body.lower():
-            return False
-        resp = connect_open(base + "/DYMO/DLS/Printing/GetPrinters", timeout=6)
-        blob = _text(resp.read())
-        if wanted and wanted in blob:
-            return True
-        return "Twin Turbo" in blob or "TwinTurbo" in blob
-    except Exception:
-        return False
-
-
-def connect_print(cfg, lab):
-    """Una etiqueta. Si dry_run, no abre PrintLabel."""
-    if cfg.get("dry_run"):
-        return {"outcome": "accepted", "cups_job_id": "dry_run", "sent": False}
-    if not connect_host_ok(cfg):
-        return {"outcome": "send_error", "cups_job_id": None, "sent": False}
-    try:
-        from urllib.parse import urlencode
-    except ImportError:
-        from urllib import urlencode
-    body = urlencode({
-        "printerName": cfg.get("dymo_printer") or "DYMO BODEGA Twin Turbo",
-        "printParamsXml": print_params_xml(lab),
-        "labelXml": label_xml(lab),
-        "labelSetXml": "",
-    })
-    if not isinstance(body, bytes):
-        body = body.encode("utf-8")
-    try:
-        resp = connect_open(
-            (cfg.get("dymo_connect") or "https://127.0.0.1:41951") + "/DYMO/DLS/Printing/PrintLabel",
-            data=body,
-            timeout=25,
-        )
-        code = getattr(resp, "code", None) or getattr(resp, "status", None) or 200
-        _text(resp.read())
-        if int(code) >= 400:
-            return {"outcome": "send_error", "cups_job_id": None, "sent": False}
-        return {"outcome": "accepted", "cups_job_id": "dymo-connect", "sent": True}
-    except Exception:
-        return {"outcome": "send_error", "cups_job_id": None, "sent": False}
-
-
-def connect_print_job(cfg, labels):
-    last = {"outcome": "send_error", "cups_job_id": None, "sent": False}
-    for lab in labels:
-        last = connect_print(cfg, lab)
-        if last.get("outcome") != "accepted":
-            return last
-    return last
-
-
 def job_ok(job):
     if not isinstance(job, dict):
         return False
@@ -905,6 +645,19 @@ _HR = (278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278
        333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
        556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584)
 _EXTRA = {0xB7: 278, 0xD7: 584, 0x2014: 1000, 0x2013: 556, 0xC9: 667, 0xE9: 556}
+# b762: letras con tilde/dieresis/virgulilla miden lo mismo que la letra base (como jsPDF).
+# Antes caian en el ancho por defecto (722 negrita) y el nombre largo se partia distinto al portal.
+_ACCENT_BASE = {}
+for _bases, _chars in (
+    ("a", u"\u00e1\u00e0\u00e4\u00e2\u00e3"), ("e", u"\u00e9\u00e8\u00eb\u00ea"),
+    ("i", u"\u00ed\u00ec\u00ef\u00ee"), ("o", u"\u00f3\u00f2\u00f6\u00f4\u00f5"),
+    ("u", u"\u00fa\u00f9\u00fc\u00fb"), ("n", u"\u00f1"), ("c", u"\u00e7"), ("y", u"\u00fd\u00ff"),
+    ("A", u"\u00c1\u00c0\u00c4\u00c2\u00c3"), ("E", u"\u00c9\u00c8\u00cb\u00ca"),
+    ("I", u"\u00cd\u00cc\u00cf\u00ce"), ("O", u"\u00d3\u00d2\u00d6\u00d4\u00d5"),
+    ("U", u"\u00da\u00d9\u00dc\u00db"), ("N", u"\u00d1"), ("C", u"\u00c7"), ("Y", u"\u00dd"),
+):
+    for _c in _chars:
+        _ACCENT_BASE[ord(_c)] = ord(_bases)
 REMITENTE = u"Minecore S.A.S.  \u00b7  RUC 1793194965001  \u00b7  Tel. +593 99 726 3425"
 
 
@@ -915,8 +668,12 @@ def width_mm(text, size_pt, bold):
         o = ord(ch)
         if 32 <= o <= 126:
             total += tab[o - 32]
+        elif o in _EXTRA:
+            total += _EXTRA[o]
+        elif o in _ACCENT_BASE:
+            total += tab[_ACCENT_BASE[o] - 32]
         else:
-            total += _EXTRA.get(o, 722 if bold else 556)
+            total += 722 if bold else 556
     return total * float(size_pt) / 1000.0 / HD_PT
 
 
@@ -997,6 +754,14 @@ def footer_columns(d):
     return cols
 
 
+JSPDF_LINE_FACTOR = 1.15  # jsPDF separa las lineas de un doc.text([...]) con 1.15 * tamano
+
+
+def drawn_lh(size_pt):
+    """Separacion real entre lineas dibujadas, igual a jsPDF (mm)."""
+    return JSPDF_LINE_FACTOR * float(size_pt) / HD_PT
+
+
 def draw_hoja(c, d, have_logo):
     m = 1.8
     y = 1.4
@@ -1009,7 +774,7 @@ def draw_hoja(c, d, have_logo):
     rs, rl, rlh = fit_lines(REMITENTE, False, 5.2, 3.2, rem_w, 6)
     rem_y = y + max(logo_h, len(rl) * rlh) / 2.0 + rlh * 0.15
     for i, ln in enumerate(rl):
-        c.text(ln, rem_x, rem_y + i * rlh, rs, False, (50, 58, 68))
+        c.text(ln, rem_x, rem_y + i * drawn_lh(rs), rs, False, (50, 58, 68))
     y = y + max(logo_h, len(rl) * rlh) + 1.1
     c.line(m, y, HD_W - m, y, (180, 188, 196), 0.2 * HD_PT)
     y += 1.2
@@ -1019,7 +784,7 @@ def draw_hoja(c, d, have_logo):
     name_h = max(7, min(14, (foot_top - y) * 0.42))
     ns, nl, nlh = fit_lines(u_text(d.get("nombre")) or u"\u2014", True, 16, 7, HD_W - 2 * m, name_h)
     for i, ln in enumerate(nl):
-        c.text(ln, m, y + nlh + i * nlh, ns, True, (16, 24, 36))
+        c.text(ln, m, y + nlh + i * drawn_lh(ns), ns, True, (16, 24, 36))
     y += len(nl) * nlh + 1.0
     meta = []
     if u_text(d.get("cedula")).strip():
@@ -1029,12 +794,12 @@ def draw_hoja(c, d, have_logo):
     if meta:
         ms, ml, mlh = fit_lines(u"   \u00b7   ".join(meta), False, 8, 5, HD_W - 2 * m, 6)
         for i, ln in enumerate(ml):
-            c.text(ln, m, y + mlh + i * mlh, ms, False, (30, 38, 48))
+            c.text(ln, m, y + mlh + i * drawn_lh(ms), ms, False, (30, 38, 48))
         y += len(ml) * mlh + 0.7
     lug_h = max(5, foot_top - y - 0.6)
     ls, ll, llh = fit_lines(u_text(d.get("lugar")).strip() or u"\u2014", False, 8.5, 5, HD_W - 2 * m, lug_h)
     for i, ln in enumerate(ll):
-        c.text(ln, m, y + llh + i * llh, ls, False, (30, 38, 48))
+        c.text(ln, m, y + llh + i * drawn_lh(ls), ls, False, (30, 38, 48))
     fy = HD_H - 9.4
     c.line(m, fy, HD_W - m, fy, (180, 188, 196), 0.2 * HD_PT)
     cols = footer_columns(d)
@@ -1247,15 +1012,14 @@ def step(transport, queue, run, cfg=None):
     job = claimed.get("job")
     if not job:
         return {"did": claimed.get("held") or "idle", "submitted": False, "lp": 0}
-    if not job_ok(job) or es_hoja(job.get("labels") or []):
-        # b761: la hoja de destino queda retenida en el puente (sin lp) hasta la version buena.
+    if not job_ok(job):
         transport("report", {
             "job_id": job.get("id"),
             "attempt_id": claimed.get("attempt_id"),
             "outcome": "send_error",
             "cups_job_id": "",
         })
-        return {"did": "hoja_retenida" if job_ok(job) else "rejected", "submitted": False, "lp": 0}
+        return {"did": "rejected", "submitted": False, "lp": 0}
     pdf, pagesize, slot, title = render_job_pdf(job.get("labels") or [], cfg.get("hoja_rot") or "ccw")
     result = submit(queue, pdf, run, pagesize, slot, title)
     transport("report", {
