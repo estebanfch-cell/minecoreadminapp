@@ -2,6 +2,7 @@ import { SQL_DEV_DUP } from "./devdup.ts";
 import { dupContenedores, mensajeDup } from "./corrupto.ts";
 import { isDry as isDryR547 } from './dryguard.ts';
 import { mcRound, MC_TOL } from './round.ts';
+// ventas-api v481 (b773: save no llama actorTieneAuto/sql externo dentro de sql.begin; evita deadlock con postgres.js max:1 al editar una OV con «Facturar el», p. ej. MCOR-SO-001333)
 // ventas-api v480 (b772: retenciones a proveedor = pago RETENCIÓN de la OC, pendiente si no tiene N° de comprobante; dash_cfo: Caja a 30 días con total «recibido»/«cartera normal», retenciones pendientes y posibles retenciones sin registrar). // ventas-api v479 (b770: ticket de bodega = PDF/PNG de MCLbl.bodega en el trabajo; el servidor solo valida, no arma campos). // ventas-api v478 (b769: ticket de bodega remoto, armado de campos en el servidor). // ventas-api v468 (t2219u: al aplicar una factura Migo/WhatsApp se borra el caché del dashboard para que «Facturado» del mismo día no quede en $0). v467 (t2212u/t2213u MD-48: stk_buscar cuenta stock serializado; stk_series lista series del origen con nombre de antena Starlink desde app.antenas, sin inventar nombres; filtro por cliente en alquiler según sububicación/antena). Base v466.
 // ventas-api v458 (t2184u: solicitud vigente solo si es posterior al desfacturado/cambio de fecha; t2181u/t2182u: auto-envío de toda SO con facturar_el >= 2026-12-01, sin flag; t2179u: requested_by = quien programó, no cron; t2177u/t2178u: envío automático a facturar en la fecha «Facturar el», fin de semana→lunes 08:00 ECT; origen manual/automático en wa_conta_outbox). Base v454.
 // ventas-api v447 (t2112u: Entregas lista órdenes preparadas sin filtro de 120d por order_date; orden y fecha de envío Preparar→Entregas) — Cotizaciones y Órdenes de Venta con Supabase como base principal (app.sales_orders & cía.).
@@ -1726,6 +1727,11 @@ Deno.serve(async (req)=>{
         ship: 0
       };
       const antes = o.id ? await sql`select line_num, sku, description, quantity::float q, unit_price::float pu, discount_pct::float d from app.sales_order_lines where sales_order_id=${String(o.id)}::uuid order by line_num`.catch(()=>[]) : [];
+      /* b773 REGLA: dentro de sql.begin NUNCA se usa el `sql` externo. ventas-api usa postgres.js con max:1: el `sql` externo espera la conexión que retiene
+         la propia transacción ⇒ DEADLOCK silencioso (el guardado se colgaba hasta que el cliente cortaba a los 20 s y no escribía nada). Causa del «borrar línea
+         no se guarda» de MCOR-SO-001333: toda orden con «Facturar el» pasaba por actorTieneAuto(sql, …) dentro de la transacción. Se resuelve ANTES de abrirla.
+         Candado permanente: tests/lint_sql_begin_b773.cjs (pre-publish-checks). */
+      const autoFactAlGuardar = "facturar_el" in o && o.facturar_el ? await actorTieneAuto(sql, actor) : false;
       const res = await sql.begin(async (t)=>{
         const [cu] = await t`select * from app.customers where id=${String(o.customer_id || "")}::uuid`;
         if (!cu) throw new Error("Cliente requerido");
@@ -1762,7 +1768,7 @@ Deno.serve(async (req)=>{
             ...!o.facturar_el ? {
               auto_enviar_factura: false,
               auto_enviar_factura_por: null
-            } : await actorTieneAuto(sql, actor) ? {
+            } : autoFactAlGuardar ? {
               auto_enviar_factura: true,
               auto_enviar_factura_por: actor
             } : {}
