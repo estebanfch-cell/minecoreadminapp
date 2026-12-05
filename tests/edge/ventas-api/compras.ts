@@ -71,6 +71,17 @@ export async function puedeCrearPoDeOv(sql, actor) {
   }
   return out;
 }
+// b772: regla permanente de retenciones a proveedor. Una retención que Minecore emite al proveedor se registra como un pago más de la OC
+// (método RETENCIÓN, igual que las 12 históricas), así el saldo, «Por pagar», «Caja a 30 días», la ficha del proveedor, los reportes y el portal proveedor
+// la restan solos. Sin N° de comprobante queda «pendiente de emitir» (el dashboard la lista aparte). Nunca puede superar el saldo ni ser negativa.
+export const esRetencion = (m)=>/^retenci/i.test(String(m || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim());
+export const RET_PENDIENTE_NOTA = "Retención pendiente de emitir (sin N° de comprobante)";
+export function notaRetencion(numero, nota, previa) {
+  const n = String(numero || "").trim(), t = String(nota ?? "").trim();
+  if (t && !/^Retenci[oó]n (pendiente|N°)/i.test(t)) return t;
+  if (previa && !/^Retenci[oó]n (pendiente|N°)/i.test(String(previa)) && !t) return String(previa);
+  return n ? "Retención N° " + n : RET_PENDIENTE_NOTA;
+}
 export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
   if (op === "po_receive" && b.undo) op = "po_receive_undo";
   else if (op === "po_receive" && b.devolucion) op = "po_return"; // b296: van por po_receive (permitido en portal-api)
@@ -789,14 +800,21 @@ export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
     if (p.is_quote) throw new Error("Solo OC");
     const a = r2(b.amount);
     if (!a) throw new Error("Monto inválido");
+    const ret = esRetencion(b.metodo);
+    if (ret) {
+      // b772: retención = monto positivo y nunca mayor que lo que falta por pagar de la OC
+      if (!(a > 0)) throw new Error("La retención debe ser un monto positivo");
+      const [sd] = await sql`select round(p.total - coalesce((select sum(amount) from app.po_payments where purchase_order_id=p.id),0),2)::float r from app.purchase_orders p where p.id=${p.id}`;
+      if (a > (sd ? sd.r : 0) + 0.05) throw new Error("La retención (" + a + ") supera el saldo de la OC (" + (sd ? sd.r : 0) + ")");
+    }
     await sql`insert into app.po_payments ${sql({
       purchase_order_id: p.id,
       amount: a,
       date_paid: b.fecha || new Date().toISOString(),
-      payment_method: b.metodo || null,
+      payment_method: ret ? "RETENCIÓN" : b.metodo || null,
       payment_type: a < 0 ? "Refund" : "Payment",
-      reference_number: b.referencia || null,
-      remarks: b.nota || null,
+      reference_number: String(b.referencia || "").trim() || null,
+      remarks: ret ? notaRetencion(b.referencia, b.nota) : b.nota || null,
       created_by: actor
     })}`;
     const [rs] = await sql`select round(p.total - coalesce((select sum(amount) from app.po_payments where purchase_order_id=p.id),0),2)::float r from app.purchase_orders p where p.id=${p.id}`;
@@ -816,6 +834,10 @@ export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
     const [x] = await sql`select amount_paid::float, balance::float, payment_status from app.purchase_orders where id=${p.id}`;
     return {
       ...x,
+      retencion: ret ? {
+        pendiente: !String(b.referencia || "").trim(),
+        monto: a
+      } : undefined,
       outbox: ob
     };
   }
@@ -835,7 +857,9 @@ export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
       const [ot] = await sql`select round(coalesce(sum(amount),0),2)::float o, (select total::float from app.purchase_orders where id=${p.id}) tot from app.po_payments where purchase_order_id=${p.id} and id<>${x.id}`;
       if (ot.o + a > ot.tot + 0.05) throw new Error("Los pagos (" + r2(ot.o + a) + ") superarían el total de la OC (" + ot.tot + ")");
       const f = b.fecha ? new Date(String(b.fecha).length <= 10 ? b.fecha + "T12:00:00-05:00" : b.fecha).toISOString() : x.date_paid;
-      await sql`update app.po_payments set amount=${a}, date_paid=${f}, payment_method=${b.metodo ?? x.payment_method}, payment_type=${a < 0 ? "Refund" : "Payment"}, reference_number=${b.referencia ?? x.reference_number}, remarks=${b.nota ?? x.remarks} where id=${x.id}`;
+      const metNuevo = b.metodo ?? x.payment_method, retE = esRetencion(metNuevo), refNuevo = String(b.referencia ?? x.reference_number ?? "").trim() || null;
+      if (retE && !(a > 0)) throw new Error("La retención debe ser un monto positivo"); // b772
+      await sql`update app.po_payments set amount=${a}, date_paid=${f}, payment_method=${retE ? "RETENCIÓN" : metNuevo}, payment_type=${a < 0 ? "Refund" : "Payment"}, reference_number=${refNuevo}, remarks=${retE ? notaRetencion(refNuevo, b.nota, x.remarks) : b.nota ?? x.remarks} where id=${x.id}`;
     }
     await recalc(p.id);
     const ob = await enqueue("upsertPO", p.id, {

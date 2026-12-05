@@ -158,7 +158,7 @@ async function cargar(sql, desde, hasta) {
       where not coalesce(s.is_cancelled,false) and not s.is_quote and coalesce(p.amount,0)<>0`,
     sql`select po.order_number oc, case when v.name ilike '%rumi%' then 'Proveedor (excluido)' else coalesce(v.name,'(sin proveedor)') end proveedor, (po.order_date at time zone ${TZ})::date::text fecha,
         coalesce((po.order_date at time zone ${TZ})::date + pt.days_due, (po.due_date at time zone ${TZ})::date, (po.order_date at time zone ${TZ})::date)::text vence, coalesce(po.total,0)::float total, coalesce(po.balance,0)::float saldo, coalesce(po.amount_paid,0)::float pagado,
-        coalesce(po.subtotal,0)::float subtotal, lower(coalesce(po.inventory_status,'')) inv, coalesce(po.inventory_status,'') estado,
+        coalesce(po.subtotal,0)::float subtotal, coalesce(po.tax1,0)::float iva, lower(coalesce(po.inventory_status,'')) inv, coalesce(po.inventory_status,'') estado,
         coalesce((select sum(x.sub * least(1, coalesce(x.rec,0)/nullif(x.q,0))) from (select l.product_id, sum(l.subtotal) sub, sum(l.quantity) q,
           (select sum(r.quantity) from app.po_receive_lines r where r.purchase_order_id=po.id and r.product_id=l.product_id) rec
           from app.po_lines l where l.purchase_order_id=po.id and l.product_id is not null group by l.product_id) x where x.q>0),0)::float recsub
@@ -199,7 +199,14 @@ async function cargar(sql, desde, hasta) {
         coalesce(po.subtotal,0)::float sub, coalesce(po.total,0)::float total from app.purchase_orders po left join app.vendors v on v.id=po.vendor_id where not po.is_quote and not coalesce(po.is_cancelled,false)`,
     sql`select p.sku, p.name nombre, v.img_storage, r.reorder_point::float minimo, coalesce(r.reorder_qty,0)::float pedir, coalesce((select sum(sl.quantity) from app.stock_levels sl where sl.product_id=p.id and sl.location_id=r.location_id),0)::float stock, coalesce(v.ped_q,0)::float en_pedido
       from app.product_reorder r join app.products p on p.id=r.product_id left join app.v_inventario_portal v on v.sku=p.sku
-      where r.enabled and p.is_active and coalesce(r.reorder_point,0) > 0 and coalesce((select sum(sl.quantity) from app.stock_levels sl where sl.product_id=p.id and sl.location_id=r.location_id),0) <= r.reorder_point`
+      where r.enabled and p.is_active and coalesce(r.reorder_point,0) > 0 and coalesce((select sum(sl.quantity) from app.stock_levels sl where sl.product_id=p.id and sl.location_id=r.location_id),0) <= r.reorder_point`,
+    // b772: retenciones que Minecore emite al proveedor (po_payments método RETENCIÓN) todavía sin N° de comprobante = «pendientes de emitir».
+    // Ya restan del saldo de la OC (son un pago más), así que NO cuentan como deuda; aquí solo se listan aparte.
+    sql`select po.order_number oc, case when v.name ilike '%rumi%' then 'Proveedor (excluido)' else coalesce(v.name,'(sin proveedor)') end proveedor,
+        (p.date_paid at time zone ${TZ})::date::text fecha, coalesce(p.amount,0)::float monto
+      from app.po_payments p join app.purchase_orders po on po.id=p.purchase_order_id left join app.vendors v on v.id=po.vendor_id
+      where not po.is_quote and not coalesce(po.is_cancelled,false) and p.payment_method ~* '^retenci' and btrim(coalesce(p.reference_number,''))='' and coalesce(p.amount,0) > 0.005
+      order by p.date_paid desc nulls last, po.order_number`
   ]);
   return {
     ovs,
@@ -211,8 +218,30 @@ async function cargar(sql, desde, hasta) {
     stk,
     sq,
     comp: rest[0],
-    bajo: rest[1]
+    bajo: rest[1],
+    ret: rest[2] || []
   };
+}
+// b772: retenciones típicas de Ecuador sobre una compra: renta (1 %, 1.75 %, 2 %, 2.75 %, 8 %, 10 % del subtotal) + IVA (10, 20, 30, 50, 70, 100 % del IVA).
+// Sirve para avisar «posible retención sin registrar» cuando el saldo de una OC recibida es justo una retención típica (caso típico 2 % + 30 % IVA = 6.5 % del subtotal).
+const RET_RENTA = [0, 1, 1.75, 2, 2.75, 8, 10], RET_IVA = [0, 10, 20, 30, 50, 70, 100];
+export function retTipica(sub, iva, saldo) {
+  if (!(saldo > 0.005) || !(sub > 0)) return null;
+  let mejor = null;
+  for (const r of RET_RENTA)for (const i of RET_IVA){
+    if (!r && !i) continue;
+    const v = r2(sub * r / 100 + iva * i / 100), d = Math.abs(v - saldo);
+    if (d <= 0.02 && (!mejor || d < mejor.d || d === mejor.d && (r ? 1 : 0) + (i ? 1 : 0) > mejor.k)) mejor = {
+      d,
+      k: (r ? 1 : 0) + (i ? 1 : 0),
+      txt: (r ? r + " % renta" : "") + (r && i ? " + " : "") + (i ? i + " % IVA" : ""),
+      monto: v
+    };
+  }
+  return mejor ? {
+    sugerencia: mejor.txt,
+    monto: mejor.monto
+  } : null;
 }
 function stockQuedado(sq, hoy, sg) {
   const B = {
@@ -530,7 +559,7 @@ export async function dash(op, b, sql, signPaths) {
     })).sort((a, b)=>b.saldo - a.saldo).slice(0, 3);
   const v90 = facturado(ovs, add(hoy, -89), hoy), dso = v90.total ? Math.round(cxc.total / v90.total * 90) : null;
   // CxP (solo recibido)
-  const prov = {}, cxp = {
+  const posiblesRet = [], prov = {}, cxp = {
     deuda: 0,
     vence30: 0,
     pedidoNoRecibido: 0,
@@ -552,6 +581,13 @@ export async function dash(op, b, sql, signPaths) {
       ocs: []
     };
     P.deuda += deu;
+    const rt = x.inv === "fulfilled" ? retTipica(x.subtotal, x.iva, deu) : null;
+    if (rt) posiblesRet.push({
+      oc: x.oc,
+      proveedor: x.proveedor,
+      saldo: r2(deu),
+      sugerencia: rt.sugerencia
+    });
     if (en30) {
       P.vence30 += deu;
       cxp.vence30 += deu;
@@ -576,6 +612,21 @@ export async function dash(op, b, sql, signPaths) {
   cxp.vence30 = r2(cxp.vence30);
   cxp.pedidoNoRecibido = r2(cxp.pedidoNoRecibido);
   const caja30 = r2(cxc.vence30 - cxp.vence30);
+  // b772: retenciones pendientes de emitir (aparte, NO son deuda: ya restan del saldo) y posibles retenciones sin registrar.
+  // Permisos: el contenedor se llama total_… (RX_PRECIO) y el interior saldo_… (RX_SALDO), así que portal-api los quita a quien tenga $precios=0, $saldos=0 o sin dash.montos.
+  cxp.total_retenciones = {
+    saldo_pendientes: {
+      n: D.ret.length,
+      total: r2(D.ret.reduce((a, x)=>a + x.monto, 0)),
+      lista: D.ret.slice(0, 50).map((x)=>({
+          oc: x.oc,
+          proveedor: x.proveedor,
+          fecha: ymd(x.fecha),
+          monto: r2(x.monto)
+        })),
+      posibles: posiblesRet.slice(0, 20)
+    }
+  };
   // Inventario + lento
   let valor = 0, v90s = 0, n180 = 0, v180 = 0, pend = 0;
   const l90 = [], nom = {};
@@ -1144,9 +1195,21 @@ export async function dash(op, b, sql, signPaths) {
       semaforo: dso === null ? "" : dso <= 45 ? "verde" : dso > 60 ? "rojo" : "amarillo"
     },
     caja30: {
-      neto: caja30,
-      cobrar: cxc.vence30,
-      pagar: cxp.vence30
+      // b772: neto/cobrar/pagar van DENTRO de total_caja.saldo_caja (igual que los totales).
+      // Las claves sueltas «neto»/«cobrar»/«pagar» no coinciden con RX_PRECIO ni RX_SALDO de perm.ts,
+      // así que si quedaran arriba un usuario con $saldos=0, $precios=0 o sin dash.montos las seguiría viendo.
+      total_caja: {
+        saldo_caja: {
+          neto: caja30,
+          cobrar: cxc.vence30,
+          pagar: cxp.vence30,
+          cobrarDe: cxc.total,
+          pagarDe: cxp.deuda,
+          cobrarDespues30: r2(Math.max(0, cxc.total - cxc.vence30 - cxc.mas90)),
+          cobrarMas90: cxc.mas90,
+          pagarDespues30: r2(Math.max(0, cxp.deuda - cxp.vence30))
+        }
+      }
     },
     cxp,
     inventario,
