@@ -1,5 +1,6 @@
 import { codClean, codPersistir } from "./codigos.ts";
 import { mcRound } from './round.ts';
+import { exigirVersion } from "./version.ts"; // b774
 import { listarAdjuntos, guardarAdjunto } from "./adjuntos.ts";
 // compras.ts — Compras nativo Minecore (Supabase original; inFlow espejo por app.po_outbox).
 // OC/cotización de compra, recepción (entra stock local al instante como movimiento 'po_receive'), pagos (cierre ≤ $0.05) y cancelación.
@@ -540,6 +541,7 @@ export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
         const [p] = await t`select * from app.purchase_orders where id=${id} for update`;
         if (!p) throw new Error("OC no existe");
         if (p.is_cancelled) throw new Error("OC cancelada");
+        exigirVersion(o.version, p.version, "esta orden de compra"); // b774: misma regla que OV/MO
         docNum = p.order_number;
         // b310: si se quita o baja una línea ya recibida, se descuenta el stock de donde se recibió (la recepción más reciente primero); si ya no está ahí, se bloquea con mensaje claro
         const nq = {};

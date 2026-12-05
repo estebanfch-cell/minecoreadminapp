@@ -2,6 +2,7 @@ import { SQL_DEV_DUP } from "./devdup.ts";
 import { dupContenedores, mensajeDup } from "./corrupto.ts";
 import { isDry as isDryR547 } from './dryguard.ts';
 import { mcRound, MC_TOL } from './round.ts';
+// ventas-api v482 (b774: al editar, la versión es obligatoria; 0 o ausente ya no se salta el chequeo de conflicto)
 // ventas-api v481 (b773: save no llama actorTieneAuto/sql externo dentro de sql.begin; evita deadlock con postgres.js max:1 al editar una OV con «Facturar el», p. ej. MCOR-SO-001333)
 // ventas-api v480 (b772: retenciones a proveedor = pago RETENCIÓN de la OC, pendiente si no tiene N° de comprobante; dash_cfo: Caja a 30 días con total «recibido»/«cartera normal», retenciones pendientes y posibles retenciones sin registrar). // ventas-api v479 (b770: ticket de bodega = PDF/PNG de MCLbl.bodega en el trabajo; el servidor solo valida, no arma campos). // ventas-api v478 (b769: ticket de bodega remoto, armado de campos en el servidor). // ventas-api v468 (t2219u: al aplicar una factura Migo/WhatsApp se borra el caché del dashboard para que «Facturado» del mismo día no quede en $0). v467 (t2212u/t2213u MD-48: stk_buscar cuenta stock serializado; stk_series lista series del origen con nombre de antena Starlink desde app.antenas, sin inventar nombres; filtro por cliente en alquiler según sububicación/antena). Base v466.
 // ventas-api v458 (t2184u: solicitud vigente solo si es posterior al desfacturado/cambio de fecha; t2181u/t2182u: auto-envío de toda SO con facturar_el >= 2026-12-01, sin flag; t2179u: requested_by = quien programó, no cron; t2177u/t2178u: envío automático a facturar en la fecha «Facturar el», fin de semana→lunes 08:00 ECT; origen manual/automático en wa_conta_outbox). Base v454.
@@ -31,6 +32,7 @@ import { prepick } from "./prepickSql.ts"; // b583 Pre-preparar (~prep.e.prepick
 import { convertirEnCotizacion } from "./convertToQuote.ts"; // t2048u Convertir en cotización
 import { aplicarFechaConversion, auditFechas } from "./fechaConv.ts"; // t2097u fecha de conversión
 import { solicitarFacturaConta, runAutoFacturar, actorTieneAuto, ORIGEN_MANUAL } from "./auto_facturar.ts"; // t2177u auto-facturar
+import { exigirVersion } from "./version.ts"; // b774: versión obligatoria al editar
 import { customFieldsSinFactura } from "./dupinv.ts"; // t2069u Duplicar sin factura
 import { entregas } from "./entregas.ts"; // b353
 import { consig } from "./consig.ts";
@@ -1787,7 +1789,7 @@ Deno.serve(async (req)=>{
           if (s.is_invoiced && !s.is_quote && b.forzar_facturada !== true) throw new Error("FACTURADA: Esta orden ya está facturada. Si cambias las líneas, la factura debe anularse y emitirse de nuevo en el SRI."); // b310
           isQuote = s.is_quote;
           facturadaEdit = !!(s.is_invoiced && !s.is_quote);
-          if (o.version && Number(o.version) !== Number(s.version)) throw new Error("Otra persona modificó esta orden. Recarga.");
+          exigirVersion(o.version, s.version); // b774: 0 o ausente también es conflicto (no se escribe)
           await t`update app.sales_orders set ${t(base)}, version=version+1 where id=${id}::uuid`;
         } else {
           const tipoN = isQuote ? "SQ" : "SO";

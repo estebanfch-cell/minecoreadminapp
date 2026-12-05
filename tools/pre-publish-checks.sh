@@ -43,4 +43,8 @@ echo "== b773: patrón corregido de save no se cuelga con postgres.js max:1 (pgl
 timeout 40 node tests/sql_begin_no_deadlock_b773.mjs
 echo "== b773: ante timeout de guardado el front verifica en el servidor; OV despachada no pide stock =="
 timeout 180 python3 tests/guardar_timeout_b773.py
+echo "== b774: versión obligatoria al editar (0 o ausente = conflicto) =="
+timeout 20 deno run -A tests/exigir_version_b774.ts
+timeout 20 node tests/lint_version_truthy_b774.cjs tests/edge/ventas-api
+timeout 10 python3 tests/guardar_version_front_b774.py
 echo "OK pre-publish-checks"

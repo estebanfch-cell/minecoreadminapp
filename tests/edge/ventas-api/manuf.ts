@@ -1,4 +1,5 @@
 import { mcRound } from './round.ts';
+import { exigirVersion } from "./version.ts"; // b774
 import { moduloOn } from "./emisor.ts";
 // manuf.ts — Manufactura nativa Minecore (b240). Supabase es la base; inFlow se espeja por app.mo_outbox en modo SIMULADO
 // (se guarda la petición exacta que se mandaría a inFlow; nunca se llama a inFlow desde aquí).
@@ -342,7 +343,7 @@ export async function manuf(op, b, sql, actor, signPaths) {
         const [m] = await t`select * from app.manufacturing_orders where id=${id}::uuid for update`;
         if (!m) throw new Error("No existe");
         if (m.estado !== "abierta") throw new Error("Solo se editan órdenes abiertas");
-        if (o.version && Number(o.version) !== Number(m.version)) throw new Error("Otra persona modificó esta orden. Recarga.");
+        exigirVersion(o.version, m.version, "esta orden de fabricación"); // b774: 0 o ausente también es conflicto
         await t`update app.manufacturing_orders set ${t(base)}, version=version+1 where id=${id}::uuid`;
         await t`delete from app.mo_lines where mo_id=${id}::uuid`;
       } else {
