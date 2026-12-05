@@ -33,4 +33,8 @@ echo "== b770: «Imprimir ticket de bodega» en portal (Chromium 390 y 1280) =="
 timeout 240 python3 tests/ticket_bodega_ui_b770.py
 echo "== b771: PDF de cotización con productos que tienen foto no sale sin imágenes =="
 timeout 90 python3 tests/cotiz-pdf-fotos.py
+echo "== b772: retenciones a proveedor + Caja a 30 días con total; permisos de caja30 =="
+timeout 30 deno run -A tests/cxp_retenciones_b772.ts
+echo "== b772: Caja a 30 días y retenciones en el dashboard (Chromium 390 y 1280) =="
+timeout 180 python3 tests/caja_retenciones_ui_b772.py
 echo "OK pre-publish-checks"

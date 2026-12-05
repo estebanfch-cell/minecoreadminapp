@@ -18,7 +18,9 @@ ck('mcLoadImg está en index.html', bool(m))
 body = m.group(0) if m else ''
 ck('mcLoadImg usa MCth para pedir th160 primero', 'MCth(' in body and 'th160' in body)
 ck('mcLoadImg cae al original si falta la miniatura', 'orig' in body and 'load(orig)' in body)
-ck('MC_BUILD 771', "var MC_BUILD='771'" in html)
+# b772: este test es permanente; no debe romper en builds posteriores. Exige MC_BUILD >= 771.
+mb = re.search(r"var MC_BUILD='(\d+)'", html)
+ck('MC_BUILD >= 771 (foto por miniatura th160)', mb is not None and int(mb.group(1)) >= 771, mb.group(0) if mb else 'sin MC_BUILD')
 
 # Recorta las funciones que usa MCInflowDoc, como mo-pdf.mjs
 def slice_fn(start, end):
@@ -107,7 +109,7 @@ for(var i=0;i<{N};i++){{
 var t0=Date.now();
 MCInflowDoc('sq',{{
   num:'MCOR-SQ-009999',fecha:'2026-12-04',cliente:'PRUEBA FOTOS S.A.',
-  ruc:'1790000000001',contacto:'Test',telefono:'+593999999999',email:'test@example.com',
+  ruc:'1790000000001',contacto:'Test',telefono:'0999999999',email:'test@example.com',
   direccion:['PRUEBA FOTOS S.A.'],terminos:'30 DÍAS',lineas:lineas,cajas:[],
   subtotal:{N}*10,iva:0,total:{N}*10
 }}).then(function(blob){{
