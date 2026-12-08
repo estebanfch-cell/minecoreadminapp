@@ -27,6 +27,8 @@ timeout 60 node tests/etiq-clave-clic-b765.mjs
 echo "== b768: hoja v3 intacta; Clientes v5 (inicio 7.5 mm, sin escala 0.83); puente cups-tt-770 =="
 timeout 90 python3 tests/etiq_hoja_v2.py
 timeout 30 python3 tests/etiq_clientes_v3.py
+echo "== b776: Clientes en mm fisicos + codigo de 4 puntos; hoja y ticket identicos a cups-tt-770 =="
+timeout 60 python3 tests/etiq_clientes_b776.py
 echo "== b770: ticket de bodega = pagina MCLbl.bodega; hoja y Clientes identicos a cups-tt-769 =="
 timeout 60 python3 tests/etiq_ticket_bodega_b770.py
 echo "== b770: «Imprimir ticket de bodega» en portal (Chromium 390 y 1280) =="
