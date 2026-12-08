@@ -1434,7 +1434,7 @@ function MCInflowDoc(kind, d, opt) {
           doc.addPage();
           y = 40;
         }
-        txt((so ? 'OV ' : 'OC ') + g.num + ' · ' + String(g.fecha || '').slice(0, 10) + (so && g.ls[0].socio && !d.socio ? ' · ' + g.ls[0].socio : '') + (!so && g.ls[0].socio && !d.socio ? ' · ' + g.ls[0].socio : '') + ' · Subtotal pendiente: ' + money(st), 28.5, y, 10.3, 1);
+        txt((so ? 'OV ' : 'OC ') + g.num + ' · ' + mcFechaISO(g.fecha) + (so && g.ls[0].socio && !d.socio ? ' · ' + g.ls[0].socio : '') + (!so && g.ls[0].socio && !d.socio ? ' · ' + g.ls[0].socio : '') + ' · Subtotal pendiente: ' + money(st), 28.5, y, 10.3, 1);
         var cols = [
           {
             type: 'num',
