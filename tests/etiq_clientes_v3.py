@@ -18,6 +18,8 @@ PT_MM = 25.4 / 72.0
 FIELDS = {"nombre": "PRODUCTO DE PRUEBA", "sku": "MCOR000662", "qty": "2", "ov": "MCOR-SO-001333"}
 LONG = dict(FIELDS, nombre="3 7/8 TRICONE TCI PIN SEALED/BEARING THROUGH HOLE")
 REAL = dict(FIELDS, nombre="Packing cage CWS/CPSW - BOYLES BROS", sku="MCOR000663")
+HW_T = bridge.CLIENTES_HW_SHIFT_T_MM
+HW_L = bridge.CLIENTES_HW_SHIFT_L_MM
 CUT_MM = 20.0  # corte fisico: 20 mm anchos + 10 mm angostos
 
 
@@ -68,10 +70,10 @@ class ClientesV5(unittest.TestCase):
         page = page_of()
         bx, tx = bar_xs_mm(page), text_xs_mm(page)
         self.assertTrue(bx and tx)
-        self.assertGreater(min(bx), CUT_MM - 0.2)
-        self.assertLess(max(bx), 30.0)
-        self.assertLess(max(tx), CUT_MM + 0.2)
-        self.assertGreater(min(tx), 0.0)
+        self.assertGreater(min(bx), CUT_MM - HW_T - 0.2)  # v776: x_pagina = T_fisico - 1.44
+        self.assertLess(max(bx), 30.0 - HW_T)
+        self.assertLess(max(tx), CUT_MM - HW_T + 0.2)
+        self.assertGreater(min(tx), -1.6)  # bbox del span incluye el ascent (~1.9 mm sobre la tinta)
         t = " ".join(texts(bridge.render_pdf(labs(), rot=180)))
         self.assertIn("MCOR-SO-001333", t)
         self.assertIn("MCOR000662", t)
@@ -113,11 +115,12 @@ class ClientesV5(unittest.TestCase):
     def test_inicio_a_7_5_mm_y_barcode_grande(self):
         page = page_of(REAL)
         L0, L1, T0, T1 = reading_bars(page)
-        self.assertGreaterEqual(L0, 7.4)
-        self.assertLessEqual(L1, 49.2)
-        self.assertGreaterEqual(L1 - L0, 34.0)  # barras solas, sin quiet
-        self.assertGreaterEqual(T1 - T0, 6.8)
-        self.assertGreater(T0, CUT_MM - 0.2)
+        # v776: L_pagina = L_fisico + 5.76 (compensa el corrido del hardware)
+        self.assertGreaterEqual(L0, HW_L + 2.0)
+        self.assertLessEqual(L1, 51.0 - 0.4)
+        self.assertGreaterEqual(L1 - L0, 40.0)  # barras solas, sin quiet
+        self.assertGreaterEqual(T1 - T0, 6.3)
+        self.assertGreater(T0, CUT_MM - HW_T - 0.2)
         # el SKU no empieza a la izquierda de 7.5 mm
         H = page.rect.height
         sku_L = []
@@ -128,7 +131,7 @@ class ClientesV5(unittest.TestCase):
                 if t.startswith("MCOR000663"):
                     sku_L.append((H - s["bbox"][3]) * PT_MM)
         self.assertTrue(sku_L)
-        self.assertGreaterEqual(min(sku_L), 7.4)
+        self.assertGreaterEqual(min(sku_L), HW_L + 1.5)
 
     def test_nombre_mas_grande_que_b767(self):
         page = page_of(REAL)
@@ -143,11 +146,11 @@ class ClientesV5(unittest.TestCase):
         moved = page_of(REAL, dx_mm=2.0)
         Lb0, Lb1, _, _ = reading_bars(base)
         Lm0, Lm1, _, _ = reading_bars(moved)
-        self.assertAlmostEqual(Lm0 - Lb0, 2.0, places=1)
-        self.assertAlmostEqual(Lm1 - Lb1, 2.0, places=1)
+        self.assertAlmostEqual(Lm0 - Lb0, 2.0, delta=0.15)  # la rejilla de 300 dpi puede mover <0.09 mm
+        self.assertAlmostEqual(Lm1 - Lb1, 2.0, delta=0.15)
 
     def test_version(self):
-        self.assertEqual(bridge.BRIDGE_VERSION, "cups-tt-770")
+        self.assertEqual(bridge.BRIDGE_VERSION, "cups-tt-776")
 
 
 if __name__ == "__main__":

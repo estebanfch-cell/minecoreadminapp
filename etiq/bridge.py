@@ -9,7 +9,7 @@ No abre puertos, no imprime el token y no habla con portal-api.
 
 
 from __future__ import print_function
-BRIDGE_VERSION = "cups-tt-770"
+BRIDGE_VERSION = "cups-tt-776"
 
 import io
 import json
@@ -113,7 +113,7 @@ def load_config(path):
     if clientes_rot not in (0, 90, 180, 270):
         clientes_rot = 180
     # b768: calibracion de Clientes (mm / escala) sin redeploy. Defaults de v5
-    # (inicio a 7.5 mm, sin encoger al ImageableArea del 30330).
+    # (v776: mm fisicos + compensacion del corrido, sin encoger al ImageableArea del 30330).
     def _fnum(key, default):
         try:
             return float((data.get(key) or "").strip() or default)
@@ -352,19 +352,29 @@ def code128_bars(sku, page_w, y_pt, bar_h):
 # (L = izquierda->derecha a lo largo de 51 mm, T = arriba->abajo a lo ancho de 30 mm)
 # y se coloca en la pagina 30x51 con CLIENTES_ROT=180 (el codigo queda en el pedazo
 # angosto, abajo). Ya no se encoge al ImageableArea del PPD 30330 (escala 0.83).
-# El inicio a 7.5 mm a la izquierda evita el corte del «MC» que midio EFCH.
+# (v776: ya no hay «inicio a 7.5 mm»; ver CLIENTES_HW_SHIFT_* mas abajo.)
 # CLIENTES_DX_MM / CLIENTES_DY_MM / CLIENTES_ESCALA calibran un milimetro
 # (via one-liner, como HOJA_ROT/CLIENTES_ROT) sin redeploy.
-CLIENTES_PRINT_L0_MM = 7.5
-CLIENTES_PRINT_L1_MM = 49.0
-CLIENTES_SAFE_MM = 1.5
+# v776: el diseno se dibuja en mm FISICOS de la etiqueta (L a lo largo de 50 mm,
+# T a lo ancho de 30 mm). La pagina Custom 30x51 no recibe del driver DYMO el
+# margen del area imprimible (HWMargins 0): el contenido cae corrido hacia abajo
+# de la pagina 5.76 mm (= margen superior 16.32 pt del PPD 30330) y 1.44 mm
+# hacia la izquierda (= margen izquierdo 4.08 pt). Se compensa aqui, de forma
+# explicita, y CLIENTES_DX_MM / CLIENTES_DY_MM quedan como ajuste fino.
+CLIENTES_HW_SHIFT_L_MM = 5.76
+CLIENTES_HW_SHIFT_T_MM = 1.44
+CLIENTES_PRINT_L0_MM = 2.2
+CLIENTES_PRINT_L1_MM = 44.4
+CLIENTES_SAFE_MM = 0.6
 CLIENTES_CUT_T_MM = 20.0
-CLIENTES_WIDE_T0_MM = 1.5
-CLIENTES_WIDE_T1_MM = 19.0
-CLIENTES_NARROW_T0_MM = 21.0
-CLIENTES_NARROW_T1_MM = 29.0
-CLIENTES_BAR_H_MM = 7.0
-CLIENTES_BAR_LEN_TARGET_MM = 45.0
+CLIENTES_WIDE_T0_MM = 2.4
+CLIENTES_WIDE_T1_MM = 18.6
+CLIENTES_NARROW_T0_MM = 20.0
+CLIENTES_NARROW_T1_MM = 30.0
+CLIENTES_BAR_H_MM = 6.4
+CLIENTES_BAR_SYMBOL_MAX_MM = 41.7
+CLIENTES_BAR_DOT_PT = 72.0 / 300.0
+CLIENTES_BAR_MIN_DOTS = 3
 CLIENTES_QUIET_MODULES = 10
 # Alias conservados por tests antiguos (area del PPD 30330). Ya no se usan para encajar.
 CLIENTES_MARGINS_PT = (4.08, 4.32, 2.88, 16.32)
@@ -474,16 +484,19 @@ def layout_label(fields, page_w=None, page_h=None):
     for c in codes:
         for ch in _PAT[c]:
             mods += int(ch)
-    quiet = CLIENTES_QUIET_MODULES
-    avail = _mm(CLIENTES_PRINT_L1_MM - CLIENTES_PRINT_L0_MM)
-    module = _mm(CLIENTES_BAR_LEN_TARGET_MM) / float(mods + quiet * 2)
-    if module * (mods + quiet * 2) > avail:
-        module = avail / float(mods + quiet * 2)
-    total = (mods + quiet * 2) * module
+    # Modulo = entero de puntos de 300 dpi (>= 3 = 0.254 mm), el mas ancho que
+    # quepa; el simbolo se centra en la ventana imprimible.
+    dot = CLIENTES_BAR_DOT_PT
+    sym_max = _mm(CLIENTES_BAR_SYMBOL_MAX_MM)
+    dots = int(sym_max / (mods * dot))
+    if dots >= CLIENTES_BAR_MIN_DOTS:
+        module = dots * dot
+    else:
+        module = max(sym_max / float(mods), _mm(0.19))
+    total = mods * module
     print_l0 = _mm(CLIENTES_PRINT_L0_MM)
     print_l1 = _mm(CLIENTES_PRINT_L1_MM)
-    mid_print = (print_l0 + print_l1) / 2.0
-    sym_start = mid_print - total / 2.0 + quiet * module
+    sym_start = (print_l0 + print_l1) / 2.0 - total / 2.0
     bars = []
     x = sym_start
     for c in codes:
@@ -502,7 +515,7 @@ def layout_label(fields, page_w=None, page_h=None):
         "names": names, "x0": x0, "sw": sw, "qw": qw, "ow": ow, "gap": gap, "sep": sep,
         "ids_top": ids_top, "ids_cap": ids_cap,
         "bars": bars, "bar_top": bar_top, "bar_h": bar_h, "module": module,
-        "bars_L0": sym_start, "bars_L1": x,
+        "bars_L0": sym_start, "bars_L1": x, "dots": dots, "module_mm": module / _mm(1.0),
     }
 
 
@@ -546,7 +559,7 @@ def clientes_calib_cm(page_w, page_h, dx_mm=0.0, dy_mm=0.0, escala=1.0):
     # calib se aplica ANTES del giro 180, que invierte x e y. Para que +dx
     # quede a la derecha de lectura (y +dy hacia abajo) tras el giro, aqui
     # se restan ambos.
-    e = (1.0 - sc) * tmid + _mm(dy)
+    e = (1.0 - sc) * tmid - _mm(dy)  # v776: +dy = hacia abajo de lectura (antes el signo estaba invertido)
     f = (1.0 - sc) * lmid - _mm(dx)
     return sc, 0.0, 0.0, sc, e, f
 
@@ -580,8 +593,9 @@ def _emit_read_text(parts, text, size, L_pt, baseline_T_pt, page_w, page_h):
 
 
 def render_pdf(labels, rot=180, dx_mm=0.0, dy_mm=0.0, escala=1.0):
-    """Página 30×51 mm. v5: giro 180° + texto grande en la franja ancha y código
-    en la angosta, sin encoger al ImageableArea. Inicio a 7.5 mm a la izquierda.
+    """Página 30×51 mm. v5/v776: giro 180° + texto grande en la franja ancha y código
+    en la angosta, sin encoger al ImageableArea. Diseño en mm físicos; se compensa
+    el corrido del hardware (CLIENTES_HW_SHIFT_*).
     rot=0/90/180/270 (CLIENTES_ROT); el diseño aprobado usa 180.
     dx_mm/dy_mm/escala: CLIENTES_DX_MM, CLIENTES_DY_MM, CLIENTES_ESCALA."""
     width = round(_mm(PAGE_W_MM), 2)
@@ -589,6 +603,15 @@ def render_pdf(labels, rot=180, dx_mm=0.0, dy_mm=0.0, escala=1.0):
     contents = []
     for lab in labels:
         lay = layout_label(lab["fields"])
+        # compensa el corrido del hardware (ver CLIENTES_HW_SHIFT_*) y alinea las
+        # barras a la rejilla de 300 dpi de la pagina final
+        eff_dx = float(dx_mm or 0.0) + CLIENTES_HW_SHIFT_L_MM
+        eff_dy = float(dy_mm or 0.0) - CLIENTES_HW_SHIFT_T_MM
+        snap = 0.0
+        if lay["bars"]:
+            snap = (height - lay["bars"][0][0] - _mm(eff_dx)) % CLIENTES_BAR_DOT_PT
+            if snap > CLIENTES_BAR_DOT_PT / 2.0:
+                snap -= CLIENTES_BAR_DOT_PT
         parts = [b"q", b"BT"]
         for x_name, y_top, w_name, h_name, line in lay["names"]:
             _emit_read_text(parts, line, lay["size"], x_name, y_top + h_name, width, height)
@@ -601,12 +624,13 @@ def render_pdf(labels, rot=180, dx_mm=0.0, dy_mm=0.0, escala=1.0):
             _emit_read_text(parts, lay["ov"], lay["pt"], x_ov, base_t, width, height)
         parts.append(b"ET")
         for L, w in lay["bars"]:
+            L = L + snap
             x = width - (lay["bar_top"] + lay["bar_h"])
             y = height - (L + w)
             parts.append(("%.3f %.3f %.3f %.3f re f" % (x, y, lay["bar_h"], w)).encode("ascii"))
         parts.append(b"Q")
         blob = b"\n".join(parts)
-        a, b, c, d, e, f = clientes_wrap_cm(rot, width, height, dx_mm, dy_mm, escala)
+        a, b, c, d, e, f = clientes_wrap_cm(rot, width, height, eff_dx, eff_dy, escala)
         blob = (b"q %.5f %.5f %.5f %.5f %.5f %.5f cm\n" % (a, b, c, d, e, f)) + blob + b"\nQ"
         contents.append(blob)
 

@@ -81,7 +81,7 @@ def png(w, h, rgb):
 
 class TicketBodega(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(B770.BRIDGE_VERSION, "cups-tt-770")
+        self.assertEqual(B770.BRIDGE_VERSION, "cups-tt-776")
         self.assertEqual(B769.BRIDGE_VERSION, "cups-tt-769")
         self.assertFalse(hasattr(B770, "draw_ticket_bodega"))
         self.assertFalse(hasattr(B770, "TICKET_LOGO_PNG"))
@@ -92,10 +92,10 @@ class TicketBodega(unittest.TestCase):
             b = B770.render_job_pdf(HOJA, hoja_rot=rot)
             self.assertEqual(a[0], b[0], "hoja %s" % rot)
             self.assertEqual(a[1:], b[1:])
+        # b776 cambio Clientes a proposito (ver tests/etiq_clientes_b776.py); la pagina y la ranura siguen igual
         for cr in (0, 90, 180, 270):
             a = B769.render_job_pdf(CLI, clientes_rot=cr)
             b = B770.render_job_pdf(CLI, clientes_rot=cr)
-            self.assertEqual(a[0], b[0], "clientes %s" % cr)
             self.assertEqual(a[1:], b[1:])
 
     def test_ticket_pagina_y_rollo(self):
