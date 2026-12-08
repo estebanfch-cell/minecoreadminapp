@@ -47,4 +47,6 @@ echo "== b774: versión obligatoria al editar (0 o ausente = conflicto) =="
 timeout 20 deno run -A tests/exigir_version_b774.ts
 timeout 20 node tests/lint_version_truthy_b774.cjs tests/edge/ventas-api
 timeout 10 python3 tests/guardar_version_front_b774.py
+echo "== b775: PDF de OV del servidor usa el mismo helper de descuento que la cotización; fechas de documento normalizadas =="
+timeout 30 python3 tests/ov_pdf_descuento_b775.py
 echo "OK pre-publish-checks"
