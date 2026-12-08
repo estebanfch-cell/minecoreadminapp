@@ -2,6 +2,7 @@ import { SQL_DEV_DUP } from "./devdup.ts";
 import { dupContenedores, mensajeDup } from "./corrupto.ts";
 import { isDry as isDryR547 } from './dryguard.ts';
 import { mcRound, MC_TOL } from './round.ts';
+// ventas-api v483 (b775: PDF de OV del servidor = mismo helper de descuento que la cotización del portal: precio unitario tachado + «Precio c/desc.»; fecha «Sat Dec 05» → «Dec 5, 2026»)
 // ventas-api v482 (b774: al editar, la versión es obligatoria; 0 o ausente ya no se salta el chequeo de conflicto)
 // ventas-api v481 (b773: save no llama actorTieneAuto/sql externo dentro de sql.begin; evita deadlock con postgres.js max:1 al editar una OV con «Facturar el», p. ej. MCOR-SO-001333)
 // ventas-api v480 (b772: retenciones a proveedor = pago RETENCIÓN de la OC, pendiente si no tiene N° de comprobante; dash_cfo: Caja a 30 días con total «recibido»/«cartera normal», retenciones pendientes y posibles retenciones sin registrar). // ventas-api v479 (b770: ticket de bodega = PDF/PNG de MCLbl.bodega en el trabajo; el servidor solo valida, no arma campos). // ventas-api v478 (b769: ticket de bodega remoto, armado de campos en el servidor). // ventas-api v468 (t2219u: al aplicar una factura Migo/WhatsApp se borra el caché del dashboard para que «Facturado» del mismo día no quede en $0). v467 (t2212u/t2213u MD-48: stk_buscar cuenta stock serializado; stk_series lista series del origen con nombre de antena Starlink desde app.antenas, sin inventar nombres; filtro por cliente en alquiler según sububicación/antena). Base v466.

@@ -93,10 +93,21 @@ function mcLoadImg(src) {
   /* r467: las miniaturas de producto SIEMPRE van (render/image las trae ya reducidas); ligero solo achica fotos/firma */ return cargarImg(src, __LIG ? 120 : 160);
 }
 const MCStd = {
-  fecha: (f)=>mcPickFecha(String(f || "").slice(0, 10))
+  fecha: (f)=>mcPickFecha(f)
 };
-function mcPickFecha(f) {
+function mcFechaISO(f) {
+  /* b775: postgres.js devuelve las columnas date/timestamp como objeto Date; String(Date).slice(0,10) daba «Sat Dec 05».
+     Se normaliza a YYYY-MM-DD por componentes UTC (las fechas se guardan a medianoche UTC), igual que el JSON del portal. */
+  if (f instanceof Date && !isNaN(f.getTime())) return f.toISOString().slice(0, 10);
   var s = String(f || '').trim();
+  if (/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) /.test(s)) {
+    var dd = new Date(s);
+    if (!isNaN(dd.getTime())) return dd.toISOString().slice(0, 10);
+  }
+  return s.slice(0, 10);
+}
+function mcPickFecha(f) {
+  var s = mcFechaISO(f).trim();
   var M = [
     'Jan',
     'Feb',
@@ -520,7 +531,7 @@ function MCInflowDoc(kind, d, opt) {
       return out;
     }
     function fmtD(f) {
-      return mcPickFecha(String(f || '').slice(0, 10));
+      return mcPickFecha(f); /* b775: normaliza Date de postgres.js (antes «Sat Dec 05») */
     }
     function money(n) {
       var x = parseFloat(n) || 0;
@@ -915,6 +926,87 @@ function MCInflowDoc(kind, d, opt) {
         h: nm.length * 12 + codes.length * 10.4
       };
     }
+    /* b775 (OV PDF descuento): copia EXACTA del helper del portal (index.html, b512/b513/b548) para que el PDF de OV del servidor
+       («Enviar a facturar» / auto-facturar / Recibido) muestre el precio unitario tachado y el precio c/desc. como la cotización.
+       Regla permanente: el PDF de OV y el de cotización usan el MISMO helper de columnas de descuento, en portal y en servidor. */
+    function pdfDescPct(l) {
+      var d = parseFloat(l && l.descuento);
+      return isFinite(d) && d > 0 && d <= 100 ? d : 0;
+    }
+    function pdfNeto(l) {
+      var p = parseFloat(l.precio) || 0, d = pdfDescPct(l);
+      return mcRound(p * (100 - d) + 1e-6) / 100;
+    }
+    function sinDescCols(cols) {
+      var i = cols.findIndex(function(c) {
+        return c.type === 'pct' && c.key === 'descuento';
+      });
+      if (i < 0) return cols;
+      var sh = 24;
+      return cols.filter(function(c, j) {
+        return j !== i;
+      }).map(function(c) {
+        c = Object.assign({}, c);
+        if (c.key === 'subtotal') {
+          c.x = 505;
+          c.w = 56.7;
+        } else if (c.type === 'money' && c.key === 'precio') {
+          c.x = 436;
+          c.w = 56;
+        } else if (c.type === 'prod') c.w += sh;
+        else if (c.type !== 'num' && c.x < 410) c.x += sh;
+        return c;
+      });
+    }
+    function descCols(cols, rows, pre) {
+      if (!rows.some(function(l) {
+        return pdfDescPct(l) > 0;
+      })) return sinDescCols(cols);
+      var i = cols.findIndex(function(c) {
+        return c.key === 'precio';
+      });
+      if (i < 0) return cols;
+      var out = cols.slice(0, i), sh = 32;
+      out.forEach(function(c) {
+        if (c.type === 'prod') c.w -= sh;
+        else if (c.type !== 'num') c.x -= sh;
+        if (c.type === 'qty' && c.head === 'Cantidad') c.head = 'Cant.';
+      });
+      return out.concat([
+        {
+          type: 'strike',
+          key: 'precio',
+          head: pre + '\nunitario',
+          x: 368,
+          w: 46,
+          align: 'right'
+        },
+        {
+          type: 'dpct',
+          key: 'descuento',
+          head: 'Desc.',
+          x: 418,
+          w: 28,
+          align: 'right'
+        },
+        {
+          type: 'neto',
+          key: 'precio',
+          head: pre + '\nc/desc.',
+          x: 452,
+          w: 50,
+          align: 'right'
+        },
+        {
+          type: 'money',
+          key: 'subtotal',
+          head: 'Subtotal',
+          x: 506,
+          w: 56,
+          align: 'right'
+        }
+      ]);
+    }
     function table(cols, rows, top, o) {
       o = o || {};
       function head(y) {
@@ -999,7 +1091,21 @@ function MCInflowDoc(kind, d, opt) {
             rect(px, mid - 6.8, pw, 13.6, PILL);
             txt(q, px + pw / 2, mid - 4.6, 8.9, 1, QTYC, 'center');
             tot += parseFloat(v) || 0;
-          } else if (c.type === 'money') txt(v == null || v === '' ? '' : money(v), c.x + c.w, mid - 4.8, 8.9, 0, INK, 'right');
+          } else if (c.type === 'strike') {
+            /* b775: igual que el portal */ var pd = pdfDescPct(l), pv = v == null || v === '' ? '' : money(v);
+            if (pd > 0) {
+              rect(c.x - 3, mid - 8.5, c.w + 5, 17, PILL);
+              var sw = tw(pv, 7.6, 0);
+              txt(pv, c.x + c.w, mid - 4.2, 7.6, 0, QTYC, 'right');
+              doc.setDrawColor(120, 120, 120);
+              doc.setLineWidth(S(0.7));
+              doc.line(X(c.x + c.w - sw), Y(mid - 0.4), X(c.x + c.w), Y(mid - 0.4));
+            } else txt(pv, c.x + c.w, mid - 4.8, 8.9, 0, INK, 'right');
+          } else if (c.type === 'dpct') {
+            var pd2 = pdfDescPct(l);
+            txt(pd2 > 0 ? qty(pd2) + ' %' : '—', c.x + c.w, mid - 4.2, 7.6, 0, INK, 'right');
+          } else if (c.type === 'neto') txt(money(pdfNeto(l)), c.x + c.w, mid - 4.8, 8.9, 1, INK, 'right');
+          else if (c.type === 'money') txt(v == null || v === '' ? '' : money(v), c.x + c.w, mid - 4.8, 8.9, 0, INK, 'right');
           else if (c.type === 'pct') txt(v == null || v === '' ? '' : qty(v) + ' %', c.x + c.w, mid - 4.8, 8.9, 0, INK, 'right');
           else if (c.type === 'kg') txt(v == null || v === '' ? '' : qty(v) + 'kg', c.x, mid - 4.8, 8.9, 0);
           else if (c.type === 'barcode') prodBarcode(v || l.sku, c.x, mid - 14, c.w, 26);
@@ -1263,6 +1369,7 @@ function MCInflowDoc(kind, d, opt) {
       if (kind === 'sq_nocat') {
         cols[1].w = 310;
       }
+      if (kind !== 'sq_noprice') cols = descCols(cols, prodRows, 'Precio'); /* b775: mismo helper que el portal */
       cols[1].x = 45.6;
       var t = prodRows.length ? table(cols, prodRows, y + 30) : {
         y: y + 20
