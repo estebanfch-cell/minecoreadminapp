@@ -37,6 +37,10 @@ if not re.search(r"if \(kind !== 'sq_noprice'\) cols = descCols\(cols, prodRows,
 for nm, src in [('portal', portal), ('servidor', server)]:
     if 'function mcFechaISO(f)' not in src: fails.append(f'{nm}: sin mcFechaISO')
     if re.search(r"function fmtD\(f\) ?\{\s*return mcPickFecha\(String\(f", src): fails.append(f'{nm}: fmtD sigue cortando String(f).slice(0,10)')
+# 5) b775: ningún campo de fecha del generador del servidor (recibido_pdf.ts) corta String(fecha).slice(0,10)
+for nm, src in [('servidor', server)]:
+    for m in re.finditer(r"String\(\s*[\w.]*(?:fecha|vence|facturado|entrega|order_date)\w*\s*\|\|\s*''\s*\)\.slice\(\s*0\s*,\s*10\s*\)", src):
+        fails.append(f'{nm}: fecha sin normalizar: {m.group(0)}')
 if fails:
     print('FALLA b775:'); [print(' -', f) for f in fails]; sys.exit(1)
 print('OK b775: helper de descuento idéntico portal/servidor; fechas normalizadas')
