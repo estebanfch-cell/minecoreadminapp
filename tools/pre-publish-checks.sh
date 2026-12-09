@@ -51,4 +51,7 @@ timeout 20 node tests/lint_version_truthy_b774.cjs tests/edge/ventas-api
 timeout 10 python3 tests/guardar_version_front_b774.py
 echo "== b775: PDF de OV del servidor usa el mismo helper de descuento que la cotización; fechas de documento normalizadas =="
 timeout 30 python3 tests/ov_pdf_descuento_b775.py
+echo "== b777 MD-56: toda ruta de PDF de OV usa la rama so de MCInflowDoc (formato cotización); PDF completo con switch =="
+timeout 20 python3 tests/ov_pdf_rutas_b777.py
+timeout 30 node tests/ov_pdf_completo_b777.mjs
 echo "OK pre-publish-checks"
