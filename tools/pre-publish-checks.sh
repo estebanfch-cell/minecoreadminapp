@@ -54,4 +54,6 @@ timeout 30 python3 tests/ov_pdf_descuento_b775.py
 echo "== b777 MD-56: toda ruta de PDF de OV usa la rama so de MCInflowDoc (formato cotización); PDF completo con switch =="
 timeout 20 python3 tests/ov_pdf_rutas_b777.py
 timeout 30 node tests/ov_pdf_completo_b777.mjs
+echo "== b778 MD-57: mapa documento -> generador canónico (portal y servidor), sin copias legacy de lista de preparación =="
+timeout 60 python3 tests/pdf_rutas_mapa_b778.py
 echo "OK pre-publish-checks"
