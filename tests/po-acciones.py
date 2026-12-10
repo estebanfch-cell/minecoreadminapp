@@ -14,7 +14,7 @@ HTML = (ROOT / "index.html").read_text()
 SW = (ROOT / "sw.js").read_text()
 
 assert re.search(r"var MC_BUILD='(\d+)'", HTML) and int(re.search(r"var MC_BUILD='(\d+)'", HTML).group(1)) >= 753
-assert "SWV='b753'" in SW
+assert re.search(r"SWV='b\d+'", SW)
 assert "window.MCAcc=" in HTML
 assert "function poAccHtml(" in HTML
 assert "MCAcc.wa(" in HTML

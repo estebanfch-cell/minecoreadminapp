@@ -58,4 +58,6 @@ echo "== b778 MD-57: mapa documento -> generador canónico (portal y servidor), 
 timeout 60 python3 tests/pdf_rutas_mapa_b778.py
 echo "== b779: cod-cli api(): «Sin conexión» solo sin red; si el servidor falla se muestra el motivo real =="
 timeout 30 node tests/cod_cli_api_b779.mjs
+echo "== b780: menú Acciones en 390 px hace scroll hasta Cancelar y no vuelve al inicio (Chromium y WebKit) =="
+timeout 180 python3 tests/acc-scroll-b780.py
 echo "OK pre-publish-checks"
