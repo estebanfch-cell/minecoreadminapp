@@ -56,4 +56,6 @@ timeout 20 python3 tests/ov_pdf_rutas_b777.py
 timeout 30 node tests/ov_pdf_completo_b777.mjs
 echo "== b778 MD-57: mapa documento -> generador canónico (portal y servidor), sin copias legacy de lista de preparación =="
 timeout 60 python3 tests/pdf_rutas_mapa_b778.py
+echo "== b779: cod-cli api(): «Sin conexión» solo sin red; si el servidor falla se muestra el motivo real =="
+timeout 30 node tests/cod_cli_api_b779.mjs
 echo "OK pre-publish-checks"
