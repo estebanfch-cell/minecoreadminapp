@@ -60,4 +60,6 @@ echo "== b779: cod-cli api(): «Sin conexión» solo sin red; si el servidor fal
 timeout 30 node tests/cod_cli_api_b779.mjs
 echo "== b780: menú Acciones en 390 px hace scroll hasta Cancelar y no vuelve al inicio (Chromium y WebKit) =="
 timeout 180 python3 tests/acc-scroll-b780.py
+echo "== b781: botón Claude en la barra superior, entre el logo y las iniciales (390 y 1280) =="
+timeout 180 python3 tests/asistente-header-b781.py
 echo "OK pre-publish-checks"
