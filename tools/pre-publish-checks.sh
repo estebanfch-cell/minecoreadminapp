@@ -62,4 +62,6 @@ echo "== b780: menú Acciones en 390 px hace scroll hasta Cancelar y no vuelve a
 timeout 180 python3 tests/acc-scroll-b780.py
 echo "== b781: botón Claude en la barra superior, entre el logo y las iniciales (390 y 1280) =="
 timeout 180 python3 tests/asistente-header-b781.py
+echo "== b782 MD-55: página pública /cobranza/<token> y panel Escalera (admin), sin envíos =="
+timeout 180 python3 tests/cobranza_escalera_b782.py
 echo "OK pre-publish-checks"

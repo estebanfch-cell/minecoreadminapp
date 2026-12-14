@@ -2,7 +2,7 @@
    b480 EFCH t1065: la página (navegación) se pide SIEMPRE a la red sin caché HTTP, para que cada build nuevo llegue al iPhone; sin red ⇒ intento normal.
    b474 REGLA GLOBAL: cada push de aviso lleva tag estable = clave del aviso («av:tipo:ref»); tocarla abre el registro exacto (#/doc/<número>);
    al cerrar/leer el aviso (en este u otro equipo) el banner lo quita la APP (mensaje «mc-sync»/«mc-close»); nunca hay push de cierre. */
-var SWV='b781';
+var SWV='b782'; /* b782: aviso cxcsol:<id> abre #/cbz/cxcsol/<id> (solicitudes de la escalera) */
 /* r572 REGLA: miniaturas de fotos (…/fotos/th160/…) cache-first en Cache Storage «mc-th-v1» (URL inmutable) => salen al instante. */
 var THC='mc-th-v1';
 function thGet(req){return caches.open(THC).then(function(c){return c.match(req).then(function(hit){if(hit)return hit;
@@ -14,7 +14,7 @@ self.addEventListener('fetch',function(e){var r=e.request;
 self.addEventListener('install',function(e){self.skipWaiting();});
 self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim());});
 function mcNum(t){var m=String(t||'').match(/MCOR-(?:SO|SQ|PO|PQ|MO|ST|SA|SC|TR)-\d+(?:-\d+)?/i);return m?m[0].toUpperCase():'';}
-function mcLink(a){var n=mcNum((a&&a.ref)||'')||mcNum((a&&a.texto)||'');if(n)return './#/doc/'+encodeURIComponent(n);if(a&&a.destino)return './#/'+encodeURIComponent(a.destino);return './';}
+function mcLink(a){var ref=String((a&&a.ref)||''),tipo=String((a&&a.tipo)||''),cm=ref.match(/^cxcsol:(\d+)/i);if(cm||tipo==='cxc_solicitud'||tipo==='cxc_respuesta')return './#/cbz/cxcsol/'+(cm?cm[1]:'');var n=mcNum(ref)||mcNum((a&&a.texto)||'');if(n)return './#/doc/'+encodeURIComponent(n);if(a&&a.destino)return './#/'+encodeURIComponent(a.destino);return './';}
 function mcCerrar(fn){return self.registration.getNotifications().then(function(L){L.forEach(function(x){if(fn(x))x.close();});});}
 self.addEventListener('push',function(e){
   /* REGLA iOS (userVisibleOnly): TODO push muestra una notificación, pase lo que pase (si algo falla, igual se muestra la genérica). */

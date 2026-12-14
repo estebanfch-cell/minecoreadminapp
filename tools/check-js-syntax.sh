@@ -93,7 +93,7 @@ self_test() {
 
 if [ "$mode" = "--self-test" ]; then self_test; fi
 
-htmls="index.html preview.html firmar.html soporte.html privacidad.html"
+htmls="index.html preview.html firmar.html soporte.html privacidad.html 404.html"
 # js del portal (no tests de fixtures binarios). Incluye assets/, caja.js, sw.js, etc.
 if [ "$mode" = "--all" ] || [ "$mode" = "" ]; then
   for h in $htmls; do
