@@ -1,3 +1,5 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Minecore · Reporte</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<script>(function(){var m=location.pathname.match(/^\/r\/([a-z0-9-]{8,90})\/?$/);location.replace(m?'/?r='+m[1]:'/');})();</script>
-<style>body{background:#0b1219;color:#8fa3b8;font-family:-apple-system,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}</style></head><body>Abriendo reporte…</body></html>
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Minecore</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<script>(function(){var p=location.pathname,r=p.match(/^\/r\/([a-z0-9-]{8,90})\/?$/);if(r){location.replace('/?r='+r[1]);return;}
+var c=p.match(/^\/cobranza\/([^\/]+)\/?$/);if(c){document.title='Minecore · Estado de cuenta';var s=document.createElement('script');s.src='/cobranza/publico.js?v=782';document.head.appendChild(s);return;}
+location.replace('/');})();</script>
+<style>body{background:#0b1219;color:#8fa3b8;font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0}</style></head><body><div id="mc-cob-pub">Cargando…</div></body></html>
