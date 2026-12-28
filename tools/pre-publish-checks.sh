@@ -67,4 +67,6 @@ timeout 180 python3 tests/cobranza_escalera_b782.py
 echo "== b783 MD-68: lectura de documentos de Costeo; tiempo suficiente, cola, errores y reintento =="
 timeout 30 node tests/costeo-lectura-b783.mjs
 timeout 60 deno run -A --no-check tests/costeo-lectura-backend-b783.ts
+echo "== MD-69: Pre-preparar usa lo pre-recibido aunque no haya packing =="
+timeout 60 node tests/prepick-qty-pre-md69.mjs
 echo "OK pre-publish-checks"

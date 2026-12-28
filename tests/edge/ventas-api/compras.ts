@@ -1,3 +1,4 @@
+import { cantidadPrepickSql } from "./prepickSql.ts"; // MD-69: misma cantidad esperada que Pre-preparar
 import { codClean, codPersistir } from "./codigos.ts";
 import { mcRound } from './round.ts';
 import { exigirVersion } from "./version.ts"; // b774
@@ -1012,12 +1013,12 @@ export async function compras(op, b, sql, actor, LOC_PRINCIPAL, signPaths) {
 async function transitoRows(sql, pid) {
   return await sql`select l.id, i.codigo costeo, i.estado costeo_estado, i.fecha::text costeo_fecha, l.po_id, o.order_number num, o.order_date::text fecha, o.vendor_id, coalesce(v.name, l.proveedor) socio,
       l.product_id, coalesce(p.sku, l.sku) sku, coalesce(p.name, l.descripcion) nombre, cg.name categoria, l.codigo_proveedor codigo, l.factura, l.qty_packing::float packing, coalesce(l.qty_recibida,0)::float recibido,
-      greatest(l.qty_packing - coalesce(l.qty_recibida,0), 0)::float transito, l.valor_u::float precio, l.estado linea_estado,
+      greatest(${sql.unsafe(cantidadPrepickSql())} - coalesce(l.qty_recibida,0), 0)::float transito, l.valor_u::float precio, l.estado linea_estado,
       (select pl.quantity from app.po_lines pl where pl.purchase_order_id=l.po_id and pl.product_id=l.product_id order by pl.line_num limit 1)::float pedido_oc,
       (select im.storage_path from app.product_images im where im.product_id=l.product_id order by im.is_default desc nulls last, im.id limit 1) img_path
     from app.costeo_lines l join app.costeo_imports i on i.id=l.import_id left join app.purchase_orders o on o.id=l.po_id left join app.vendors v on v.id=coalesce(o.vendor_id, l.vendor_id)
       left join app.products p on p.id=l.product_id left join app.categories cg on cg.id=p.category_id
-    where l.qty_packing is not null and l.qty_packing - coalesce(l.qty_recibida,0) > 0 and coalesce(i.estado,'') not ilike 'anul%' and coalesce(i.estado,'') not ilike 'cerrad%' and not coalesce(i.prueba,false)
+    where greatest(${sql.unsafe(cantidadPrepickSql())} - coalesce(l.qty_recibida,0), 0) > 0 and coalesce(i.estado,'') not ilike 'anul%' and coalesce(i.estado,'') not ilike 'cerrad%' and not coalesce(i.prueba,false)
       and (${pid}::text is null or coalesce(o.vendor_id, l.vendor_id)::text=${pid}) order by i.codigo, o.order_date, o.order_number, l.item`;
 }
 export async function puedeTransito(sql, actor) {
