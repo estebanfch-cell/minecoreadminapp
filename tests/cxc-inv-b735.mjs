@@ -7,19 +7,19 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
-assert(/var MC_BUILD='735'/.test(html), 'MC_BUILD debe ser 735');
+assert(Number((html.match(/var MC_BUILD='(\d+)'/)||[])[1])>=735, 'MC_BUILD debe ser 735 o posterior');
 
 const m = html.match(/var AG=\[(\['por_vencer','Por vencer','#6fd68f','pv'\],\['d1_30','1–30','#f0c040','d1'\],\['d31_60','31–60','#f59e42','d31'\],\['d61_90','61–90','#e07a5c','d61'\],\['d90','\+90','#e05c5c','d90'\])\];/);
 assert(m, 'AG de CxcSb debe incluir claves de grid-area');
 
-assert(html.includes('grid-template-areas:"n cli pv d1 d31 d61 d90 saldo" ". act act act act act act act"'), 'misma plantilla de áreas en todo el escritorio');
-assert(!html.includes('grid-template-areas:"n cli pv d1 d31 d61 d90 saldo act"'), 'sin 9.ª columna de max-content (desalineaba cabecera vs cuerpo)');
+assert(html.includes('grid-template-areas:"n cli pv d1 d31 d61 d90 saldo act"'), 'misma plantilla de áreas en todo el escritorio');
+assert(html.includes('.cx-lista>.cx-item>.cx-row{display:grid;grid-column:1/-1;grid-template-columns:subgrid;'), 'cabecera y cuerpo comparten la rejilla; Acciones no desalinea columnas');
 assert(!/\.cx-row\{[^}]*max-content/.test(html), 'sin max-content en la grilla .cx-row');
 assert(!html.includes('.cx-hrow>span:last-child{display:none}'), 'ya no ocultar el último th a mano');
 assert(html.includes('cx-c-'+'n') && html.includes('class="cx-c-n">#</span>'), 'cabecera # con área');
 assert(html.includes('cx-c-cli">Cliente'), 'cabecera Cliente con área');
 assert(html.includes("class=\"cx-c-'+a[3]+' r\""), 'cabecera y montos usan a[3] (misma definición)');
-assert(html.includes('cx-c-saldo r">Saldo</span><span class="cx-c-act"></span>'), 'cabecera Saldo + placeholder (oculto en escritorio)');
+assert(html.includes('cx-c-saldo r">Saldo</span><span class="cx-c-act">Acciones</span>'), 'cabecera Saldo + Acciones');
 assert(!html.includes('<span class="r">Saldo</span><span></span>'), 'sin celda vacía suelta en la cabecera');
 assert(html.includes('class="cx-c-n cbz-muted"') && html.includes('class="cx-c-cli cx-n"'), 'cuerpo # y Cliente con las mismas áreas');
 assert(html.includes('class="cx-c-saldo r"') && html.includes('class="cx-c-act cx-act"'), 'cuerpo Saldo y acciones con área');
