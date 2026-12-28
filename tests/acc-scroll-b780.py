@@ -14,7 +14,13 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path("/opt/cursor/artifacts")
-OUT.mkdir(parents=True, exist_ok=True)
+try:
+    OUT.mkdir(parents=True, exist_ok=True)
+except OSError:
+    # Fuera de la máquina de CI, guardar las capturas en un directorio temporal escribible.
+    import tempfile
+    OUT = Path(tempfile.gettempdir()) / "minecore-test-artifacts"
+    OUT.mkdir(parents=True, exist_ok=True)
 HTML = (ROOT / "index.html").read_text()
 
 assert re.search(r"var MC_BUILD='(\d+)'", HTML) and int(re.search(r"var MC_BUILD='(\d+)'", HTML).group(1)) >= 780

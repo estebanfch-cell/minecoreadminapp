@@ -1,0 +1,446 @@
+--- backup/costeo-api/index.ts	2026-12-28 11:27:00.727461175 -0500
++++ fn/index.ts	2026-12-28 11:27:00.727461175 -0500
+@@ -14,9 +14,13 @@
+ import { codMatch, codClean, codPersistir, codProducto } from "./codigos.ts";
+ import { puedeSustituir, buscarProductos, sustitucionesDe, swapsVisibles, resolverSustituir, aplicarSustAlPlan, llegadoDeLinea, ejecutarReciboSustitucion, noReabrirConteo, sustEntraStock, notaSustConta } from "./sustitucion.ts";
+ let P = null;
+-let LECT_AUTO = false, LEER_INFO = null;
++import { AsyncLocalStorage as CosteoAsyncLocalStorage } from "node:async_hooks";
++// b783 regla permanente: cada solicitud conserva su propia lectura y su modo Prueba, aunque haya archivos simultáneos.
++const COSTEO_CTX = new CosteoAsyncLocalStorage<any>();
++const COSTEO_CTX_DEFAULT: any = { LECT_AUTO: false, LEER_INFO: null, PRUEBA: false };
++const costeoCtx = () => COSTEO_CTX.getStore() || COSTEO_CTX_DEFAULT;
+ const LECT_PERM = "~costeo.e.lectura_auto=1"; /* r-lectura-auto: interruptor por usuario (servidor) */ 
+-let PRUEBA = false; // b358-prueba: modo prueba (no toca OC, stock, adjuntos, contadores ni correo)
++// b358-prueba: modo prueba (no toca OC, stock, adjuntos, contadores ni correo); estado por solicitud en costeoCtx().
+ const db = ()=>P ??= postgres(String(Deno.env.get("SUPABASE_DB_URL") || "").replace(/:5432\//, ":6543/"), {
+     prepare: false,
+     max: 1,
+@@ -138,7 +142,7 @@
+   };
+ };
+ async function aviso(sql, tipo, ref, texto, destino = "vcosteo") {
+-  if (PRUEBA) return; // b358-prueba: un costeo de PRUEBA nunca avisa a EFCH
++  if (costeoCtx().PRUEBA) return; // b358-prueba: un costeo de PRUEBA nunca avisa a EFCH
+   await sql`insert into app.avisos(tipo,ref,texto,destino) values (${tipo},${ref},${texto},${destino}) on conflict (tipo, coalesce(ref,'')) where estado='abierto' do update set texto=excluded.texto, created_at=now()`;
+ }
+ const cerrarAviso = (sql, tipo, ref, actor1)=>sql`update app.avisos set estado='cerrado', cerrado_at=now(), cerrado_por=${actor1} where estado='abierto' and tipo=${tipo} and ref=${ref}`;
+@@ -146,7 +150,7 @@
+ async function carga(sql, id) {
+   const [imp] = await sql`select * from app.costeo_imports where id=${U(id)}::uuid or codigo=${String(id || "")}`;
+   if (!imp) throw new Error("Costeo no existe");
+-  PRUEBA = !!imp.prueba;
++  costeoCtx().PRUEBA = !!imp.prueba;
+   const L = await sql`select l.*, l.qty_factura::float qty_factura, l.valor_u::float valor_u, l.total_linea::float total_linea, l.qty_packing::float qty_packing, l.qty_po_pend::float qty_po_pend,
+       l.qty_contada::float qty_contada, l.qty_pre::float qty_pre, l.qty_recibida::float qty_recibida, l.costo_ant::float costo_ant, p.order_number po, pr.name producto, pr.unit_cost::float costo_actual,
+       (select pl.unit_price::float from app.po_lines pl where pl.purchase_order_id=l.po_id and pl.product_id=l.product_id order by pl.line_num limit 1) precio_po
+@@ -650,14 +654,92 @@
+   };
+ }
+ // ---- lectura de PDF (factura / packing) con IA: devuelve líneas editables ----
++// b783 regla permanente: máximo 2 lecturas simultáneas por instancia; el mismo PDF comparte la lectura en curso
++// y reutiliza durante 10 minutos el resultado correcto. Solo memoria: no guarda costos, documentos ni stock.
++const LECTURAS_PDF = new Map<string, any>();
++let LECTURAS_ACTIVAS = 0;
++const LECTURAS_ESPERA: any[] = [];
++function liberarLectura() {
++  LECTURAS_ACTIVAS--;
++  while (LECTURAS_ESPERA.length) {
++    const w = LECTURAS_ESPERA.shift();
++    if (w.cancelado) continue;
++    LECTURAS_ACTIVAS++;
++    w.resolve();
++    break;
++  }
++}
++function tomarLectura(deadline) {
++  if (LECTURAS_ACTIVAS < 2) { LECTURAS_ACTIVAS++; return Promise.resolve(); }
++  return new Promise((resolve, reject) => {
++    const w: any = { cancelado: false };
++    const timer = setTimeout(() => {
++      w.cancelado = true;
++      reject(new Error("Hay otros documentos leyéndose. Reintenta en un momento."));
++    }, Math.max(1, deadline - Date.now()));
++    w.resolve = () => { clearTimeout(timer); resolve(undefined); };
++    LECTURAS_ESPERA.push(w);
++  });
++}
+ async function leerPdf(bytes, tipo) {
+   /* r-lectura-auto: Claude (ANTHROPIC_API_KEY) sigue siendo el lector principal; ahora el error queda visible, hay modelos de respaldo y, con el interruptor, lectura por texto/estructura y validación de totales */ const prompt = `Extrae los datos de este ${tipo === "auto" ? "documento de importación (factura de proveedor, packing list, DAI u otro; identifica cuál es)" : tipo === "packing" ? "packing list" : "factura de proveedor (puede ser RIDE/SUNAT)"} y responde SOLO JSON válido, sin texto extra:
+ {"tipo":"factura|packing|dai|otro","proveedor":"","numero":"","fecha_emision":"YYYY-MM-DD","vencimiento":"YYYY-MM-DD o null","condicion_pago":"","total":0,"ocs":["MCOR-PO-000000"],"lineas":[{"codigo_proveedor":"","sku":"MCOR000000 si aparece","descripcion":"","cantidad":0,"um":"","valor_u":0,"total":0}]}
+ Reglas: números sin separador de miles; si el código MCOR aparece en la descripción ponlo en sku; en packing valor_u y total = null; no inventes datos (null si no está); "ocs" = números de orden de compra MINECORE tal como MCOR-PO-000123 (si viene MCRO o sin guiones, normalízalo); en packing agrega por línea "bultos" y "peso_kg" si aparecen; total = total a pagar de la factura (debe cuadrar con la suma de líneas).`;
+-  const { px, info } = await leerDoc(bytes, tipo, prompt, LECT_AUTO);
+-  LEER_INFO = info;
+-  if (!px || info.ia_error) console.error("leerPdf", JSON.stringify(info));
+-  return px;
++  const ctx = costeoCtx();
++  const auto = !!ctx.LECT_AUTO;
++  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
++  const hash = Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, "0")).join("");
++  const key = JSON.stringify([ctx.actor || "", hash, tipo, auto]);
++  const now = Date.now();
++  for (const [k, v] of LECTURAS_PDF) if (v.done && v.expires <= now) LECTURAS_PDF.delete(k);
++  let entry = LECTURAS_PDF.get(key);
++  let reused = !!entry;
++  if (entry && entry.done && ctx.op === "costeo_doc_releer") { entry = null; reused = false; }
++  if (!entry) {
++    entry = { done: false, expires: 0 };
++    const current = entry;
++    current.promise = (async () => {
++      const deadline = Date.now() + 105000;
++      await tomarLectura(deadline);
++      try {
++        let timer;
++        try {
++          const timeout = new Promise((_, reject) => {
++            timer = setTimeout(() => reject(new Error("La lectura del documento superó el tiempo máximo. Reintenta.")), Math.max(1, deadline - Date.now() + 2000));
++          });
++          return await Promise.race([leerDoc(bytes, tipo, prompt, auto, deadline), timeout]);
++        } finally { clearTimeout(timer); }
++      } finally { liberarLectura(); }
++    })().then((res: any) => {
++      current.done = true;
++      if (res?.px && !res.info?.ia_error) {
++        current.expires = Date.now() + 10 * 60 * 1000;
++        while (LECTURAS_PDF.size > 30) {
++          const first = [...LECTURAS_PDF].find(([, v]) => v.done);
++          if (!first) break;
++          LECTURAS_PDF.delete(first[0]);
++        }
++      } else if (LECTURAS_PDF.get(key) === current) LECTURAS_PDF.delete(key);
++      return res;
++    }, (e) => {
++      current.done = true;
++      if (LECTURAS_PDF.get(key) === current) LECTURAS_PDF.delete(key);
++      throw e;
++    });
++    LECTURAS_PDF.set(key, current);
++  }
++  try {
++    const res: any = structuredClone(await entry.promise);
++    if (reused && res.info) {
++      res.info = { ...res.info, ia_llamadas: [], reutilizada: true };
++    }
++    ctx.LEER_INFO = res.info;
++    if (!res.px || res.info.ia_error) console.error("leerPdf", JSON.stringify(res.info));
++    return res.px;
++  } catch (e) {
++    ctx.LEER_INFO = { fuente: null, ia_error: String(e?.message || e), ia_llamadas: [], cuadra_005: null, aviso: null };
++    throw e;
++  }
+ }
+ function parseEstadoDe(px, info) {
+   if (!px) return "manual";
+@@ -1583,11 +1665,20 @@
+   };
+ }
+ async function handle(op, b, actor1) {
++  const existing = COSTEO_CTX.getStore();
++  if (existing) {
++    existing.actor = actor1;
++    existing.op = op;
++    return await handleSolicitud(op, b, actor1);
++  }
++  return await COSTEO_CTX.run({ LECT_AUTO: false, LEER_INFO: null, PRUEBA: false, actor: actor1, op }, () => handleSolicitud(op, b, actor1));
++}
++async function handleSolicitud(op, b, actor1) {
+   const sql = db();
+-  PRUEBA = false;
+-  LECT_AUTO = false;
+-  LEER_INFO = null;
+-  if (/^costeo_(detectar|doc_upload|doc_releer)$/.test(op)) LECT_AUTO = await lecturaAuto(sql, actor1).catch(()=>false);
++  costeoCtx().PRUEBA = false;
++  costeoCtx().LECT_AUTO = false;
++  costeoCtx().LEER_INFO = null;
++  if (/^costeo_(detectar|doc_upload|doc_releer)$/.test(op)) costeoCtx().LECT_AUTO = await lecturaAuto(sql, actor1).catch(()=>false);
+   /* r581 EFCH t1338u: «Recibir packing list» — Osvaldo/EFCH cuentan lo que llegó por packing; pasa al costeo (qty_contada) y si todo cuadra se recibe solo en cada OC */ if (op === "packing_list" || op === "packing_get" || op === "packing_guardar") return await packingOp(sql, op, b, actor1);
+   if (op === "costeo_prod_buscar") {
+     if (!await puedeSustituir(sql, actor1)) throw new Error("Sin permiso de sustitución de producto");
+@@ -3370,7 +3461,7 @@
+     if (!bytes.length || bytes.length > 15 * 1024 * 1024) throw new Error("Archivo vacío o > 15 MB");
+     const nombre = String(b.nombre || "doc.pdf");
+     const px = /\.pdf$/i.test(nombre) ? await leerPdf(bytes, "auto").catch(()=>null) : null;
+-    await logLecturaIa(sql, LEER_INFO, "costeo_detectar " + nombre, actor1);
++    await logLecturaIa(sql, costeoCtx().LEER_INFO, "costeo_detectar " + nombre, actor1);
+     let tipo = String(px?.tipo || "").toLowerCase();
+     if (![
+       "factura",
+@@ -3479,8 +3570,8 @@
+       tipo,
+       leido: !!px,
+       extraido: px,
+-      lectura: LEER_INFO,
+-      parse_estado: parseEstadoDe(px, LEER_INFO),
++      lectura: costeoCtx().LEER_INFO,
++      parse_estado: parseEstadoDe(px, costeoCtx().LEER_INFO),
+       candidatas: cand.slice(0, 15)
+     };
+   }
+@@ -3499,7 +3590,7 @@
+     }
+     if (!/^MCOR-02\.3\.5\.\d+(-PRUEBA\d*)?$/.test(codigo)) throw new Error("Código debe ser MCOR-02.3.5.N");
+     const [i] = await sql`insert into app.costeo_imports(codigo,comision,isd_rate,isd_base,iva_rate,created_by,prueba) values (${codigo},${cfg.comision},${cfg.isd_rate},${cfg.isd_base},${cfg.iva_rate},${actor1},${!!b.prueba}) returning id, codigo`;
+-    PRUEBA = !!b.prueba;
++    costeoCtx().PRUEBA = !!b.prueba;
+     /* v29 new */ await sql`alter table app.costeo_imports add column if not exists vendor_ids uuid[]`;
+     {
+       const ids = (b.po_ids || []).map(String);
+@@ -3756,7 +3847,7 @@
+     const path = await put(`costeo/${imp.codigo}/${tipo}/${h.slice(0, 10)}_${nombre}`, bytes, /\.xlsx?$/i.test(nombre) ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : /\.(png|jpe?g)$/i.test(nombre) ? "image/" + (/png$/i.test(nombre) ? "png" : "jpeg") : "application/pdf");
+     const px = b.extraido && typeof b.extraido === "object" ? b.extraido : /\.pdf$/i.test(nombre) ? await leerPdf(bytes, tipo).catch(()=>null) : null;
+     /* r546 regla: una packing list subida en el casillero de factura se guarda como packing (nombre "packing"/"PL", tipo leído = packing, o líneas sin precio ni total) */ if (tipo === "factura" && (String(px?.tipo || "").toLowerCase() === "packing" || /packing|pack[ _-]?list|(^|[^a-z])pl[ _\-]/i.test(nombre) || (px?.lineas || []).length && (px.lineas || []).every((l)=>l && l.valor_u == null && l.total == null))) tipo = "packing";
+-    const autoOc = LECT_AUTO && !PRUEBA ? await autoOcs(sql, imp, px).catch((e)=>[
++    const autoOc = costeoCtx().LECT_AUTO && !costeoCtx().PRUEBA ? await autoOcs(sql, imp, px).catch((e)=>[
+         "⚠ " + e.message
+       ]) : []; /* r-lectura-auto */ 
+     // OCs del documento: las impresas en el PDF + las del costeo del mismo proveedor (activas)
+@@ -3764,7 +3855,7 @@
+     const prov = String(b.proveedor || px?.proveedor || "").toUpperCase();
+     const w = (s)=>String(s || "").toUpperCase().split(/[^A-Z0-9]+/).filter((x)=>x.length > 3);
+     let match = pos.filter((p)=>(px?.ocs || []).includes(p.order_number));
+-    if (!match.length && LECT_AUTO && prov) match = pos.filter((p)=>w(p.vendor).some((x)=>w(prov).includes(x)) && autoOc.some((a)=>a.startsWith(p.order_number)));
++    if (!match.length && costeoCtx().LECT_AUTO && prov) match = pos.filter((p)=>w(p.vendor).some((x)=>w(prov).includes(x)) && autoOc.some((a)=>a.startsWith(p.order_number)));
+     if (!match.length && prov) match = pos.filter((p)=>w(p.vendor).some((x)=>w(prov).includes(x)));
+     if (!match.length && new Set(pos.map((p)=>p.vendor)).size === 1) match = pos;
+     const lineas = (px?.lineas || []).map((l)=>({
+@@ -3797,11 +3888,11 @@
+       bytes: bytes.length,
+       po_ids: match.map((p)=>p.id),
+       lineas: sql.json(lineas),
+-      parse_estado: parseEstadoDe(px, LEER_INFO),
++      parse_estado: parseEstadoDe(px, costeoCtx().LEER_INFO),
+       created_by: actor1
+     })} returning id`;
+     const adj = [];
+-    for (const p of PRUEBA ? [] : match){
++    for (const p of costeoCtx().PRUEBA ? [] : match){
+       try {
+         const a = await ventas("po_adjuntar", {
+           id: p.id,
+@@ -3813,15 +3904,15 @@
+         adj.push(p.order_number + " ⚠ " + e.message);
+       }
+     }
+-    if (tipo === "factura" && !PRUEBA) await adjFacturasCosteo(sql, imp.id).catch((e)=>console.error("adjFacturasCosteo", e?.message)); /* r536 */ 
+-    await logLecturaIa(sql, LEER_INFO, "costeo " + imp.codigo + " " + nombre, actor1);
++    if (tipo === "factura" && !costeoCtx().PRUEBA) await adjFacturasCosteo(sql, imp.id).catch((e)=>console.error("adjFacturasCosteo", e?.message)); /* r536 */ 
++    await logLecturaIa(sql, costeoCtx().LEER_INFO, "costeo " + imp.codigo + " " + nombre, actor1);
+     if (!px) await aviso(sql, "costeo_pdf", imp.codigo + ":" + d.id, `Costeo ${imp.codigo}: no se pudo leer ${nombre}; ingresa sus líneas a mano`);
+-    else if (LEER_INFO && LEER_INFO.cuadra_005 === false) await aviso(sql, "costeo_pdf", imp.codigo + ":" + d.id, `Costeo ${imp.codigo}: ${nombre} leído pero las sumas no cuadran (±$0.05) — revísalo antes de usar. ${LEER_INFO.aviso || ""}`);
++    else if (costeoCtx().LEER_INFO && costeoCtx().LEER_INFO.cuadra_005 === false) await aviso(sql, "costeo_pdf", imp.codigo + ":" + d.id, `Costeo ${imp.codigo}: ${nombre} leído pero las sumas no cuadran (±$0.05) — revísalo antes de usar. ${costeoCtx().LEER_INFO.aviso || ""}`);
+     await audit(sql, imp.id, actor1, "subir_" + tipo, {
+       nombre,
+       ocs: adj,
+       leido: !!px,
+-      lectura: LEER_INFO,
++      lectura: costeoCtx().LEER_INFO,
+       oc_auto: autoOc
+     });
+     await cruzar(sql, imp, actor1);
+@@ -3832,13 +3923,13 @@
+       adjuntado_a: adj,
+       ocs_detectadas: match.map((p)=>p.order_number),
+       extraido: px,
+-      lectura: LEER_INFO,
++      lectura: costeoCtx().LEER_INFO,
+       oc_auto: autoOc
+     };
+   }
+   /* r-lectura-auto: volver a leer los documentos ya subidos que quedaron «manual» (o uno con doc_id). Idempotente: solo actualiza datos del documento, vincula OCs citadas y recruza; no recibe ni cierra. */ if (op === "costeo_doc_releer") {
+     editable();
+-    if (!LECT_AUTO) throw new Error("Lectura automática apagada para este usuario");
++    if (!costeoCtx().LECT_AUTO) throw new Error("Lectura automática apagada para este usuario");
+     const D = b.doc_id ? await sql`select * from app.costeo_docs where import_id=${imp.id} and id=${U(b.doc_id)}::uuid` : await sql`select * from app.costeo_docs where import_id=${imp.id} and parse_estado='manual' order by created_at`;
+     const R = [];
+     for (const d of D){
+@@ -3853,7 +3944,7 @@
+       }
+       const bytes = await get(d.storage_path);
+       const px = await leerPdf(bytes, d.tipo).catch(()=>null);
+-      const info = LEER_INFO;
++      const info = costeoCtx().LEER_INFO;
+       if (!px) {
+         R.push({
+           id: d.id,
+@@ -3865,7 +3956,7 @@
+       }
+       let tipo = d.tipo;
+       if (tipo === "factura" && (String(px?.tipo || "").toLowerCase() === "packing" || (px.lineas || []).length && (px.lineas || []).every((l)=>l && l.valor_u == null && l.total == null))) tipo = "packing";
+-      const autoOc = PRUEBA ? [] : await autoOcs(sql, imp, px).catch((e)=>[
++      const autoOc = costeoCtx().PRUEBA ? [] : await autoOcs(sql, imp, px).catch((e)=>[
+           "⚠ " + e.message
+         ]);
+       const pos = await sql`select distinct p.id, p.order_number, v.name vendor from app.costeo_lines l join app.purchase_orders p on p.id=l.po_id left join app.vendors v on v.id=p.vendor_id where l.import_id=${imp.id} and not coalesce(p.is_cancelled,false)`;
+@@ -3900,7 +3991,7 @@
+       await logLecturaIa(sql, info, "costeo " + imp.codigo + " " + d.nombre, actor1);
+       if (info && info.cuadra_005 === false) await aviso(sql, "costeo_pdf", imp.codigo + ":" + d.id, `Costeo ${imp.codigo}: ${d.nombre} leído pero las sumas no cuadran (±$0.05) — revísalo antes de usar. ${info.aviso || ""}`);
+       const adj = [];
+-      for (const p of PRUEBA ? [] : match){
++      for (const p of costeoCtx().PRUEBA ? [] : match){
+         try {
+           const a = await ventas("po_adjuntar", {
+             id: p.id,
+@@ -3930,7 +4021,7 @@
+       });
+     }
+     if (R.some((x)=>x.leido)) {
+-      if (R.some((x)=>x.tipo === "factura" && x.leido) && !PRUEBA) await adjFacturasCosteo(sql, imp.id).catch((e)=>console.error("adjFacturasCosteo", e?.message));
++      if (R.some((x)=>x.tipo === "factura" && x.leido) && !costeoCtx().PRUEBA) await adjFacturasCosteo(sql, imp.id).catch((e)=>console.error("adjFacturasCosteo", e?.message));
+       await desaprobar();
+       await audit(sql, imp.id, actor1, "releer_docs", {
+         docs: R.map((x)=>({
+--- backup/costeo-api/leerdoc.ts	2026-12-28 11:18:08.628593857 -0500
++++ fn/leerdoc.ts	2026-12-28 11:20:44.280395729 -0500
+@@ -395,76 +395,88 @@
+   };
+ }
+ // ---- IA (Anthropic) con error visible ----
++// b783: presupuesto total de lectura; incluye cuerpo de respuesta, modelos de respaldo y lectura por texto.
++import { AsyncLocalStorage } from "node:async_hooks";
++const IA_DEADLINE = new AsyncLocalStorage<number>();
++export const LECTURA_BUDGET_MS = 105000;
++
+ export async function iaJson(content, maxTokens) {
+   const key = Deno.env.get("ANTHROPIC_API_KEY");
+-  if (!key) return {
+-    j: null,
+-    err: "sin ANTHROPIC_API_KEY"
+-  };
+-  const mods = [
+-    ...new Set([
+-      Deno.env.get("ASISTENTE_MODEL"),
+-      "claude-sonnet-5-5",
+-      "claude-sonnet-4-5",
+-      "claude-3-5-sonnet-latest"
+-    ].filter(Boolean))
+-  ];
++  if (!key) return { j: null, err: "sin ANTHROPIC_API_KEY" };
++  const mods = [...new Set([
++    Deno.env.get("ASISTENTE_MODEL"),
++    "claude-sonnet-5-5",
++    "claude-sonnet-4-5",
++    "claude-3-5-sonnet-latest"
++  ].filter(Boolean))];
++  const deadline = IA_DEADLINE.getStore() ?? (Date.now() + LECTURA_BUDGET_MS);
+   let err = null;
+-  for (const model of mods){
++  let tokens = maxTokens;
++  for (const model of mods) {
++    const remaining = deadline - Date.now();
++    if (remaining <= 0) { err = "La lectura del documento superó el tiempo máximo"; break; }
++    const ctl = new AbortController();
++    let to;
+     try {
+-      const ctl = new AbortController();
+-      const to = setTimeout(()=>ctl.abort(), 110000);
+-      const r = await fetch("https://api.anthropic.com/v1/messages", {
+-        method: "POST",
+-        signal: ctl.signal,
+-        headers: {
+-          "x-api-key": key,
+-          "anthropic-version": "2023-06-01",
+-          "content-type": "application/json"
+-        },
+-        body: JSON.stringify({
+-          model,
+-          max_tokens: maxTokens,
+-          messages: [
+-            {
+-              role: "user",
+-              content
+-            }
+-          ]
+-        })
++      const timeout = new Promise((_, reject) => {
++        to = setTimeout(() => {
++          ctl.abort();
++          const e: any = new Error("La lectura del documento superó el tiempo máximo");
++          e.name = "TimeoutError";
++          reject(e);
++        }, remaining);
+       });
+-      clearTimeout(to);
+-      const j = await r.json().catch(()=>null);
++      const result: any = await Promise.race([timeout, (async () => {
++        const r = await fetch("https://api.anthropic.com/v1/messages", {
++          method: "POST",
++          signal: ctl.signal,
++          headers: {
++            "x-api-key": key,
++            "anthropic-version": "2023-06-01",
++            "content-type": "application/json"
++          },
++          body: JSON.stringify({ model, max_tokens: tokens, messages: [{ role: "user", content }] })
++        });
++        const j = await r.json().catch(() => null);
++        return { r, j };
++      })()]);
++      const { r, j } = result;
+       if (!r.ok) {
+-        err = `HTTP ${r.status} ${j?.error?.type || ""}: ${String(j?.error?.message || "").slice(0, 160)} [${model}]`;
+-        if (r.status === 401 || r.status === 403) break; // clave: no sirve probar otro modelo
++        err = "HTTP " + r.status + " " + (j?.error?.type || "") + ": " + String(j?.error?.message || "").slice(0, 160) + " [" + model + "]";
++        if (r.status === 401 || r.status === 403) break;
+         continue;
+       }
+-      const t = (j?.content || []).map((c)=>c.text || "").join("");
+-      const m = t.match(/\{[\s\S]*\}/);
+-      if (!m) {
+-        err = "respuesta sin JSON [" + model + "]";
++      if (j?.stop_reason === "max_tokens") {
++        err = "La respuesta del lector quedó incompleta [" + model + "]";
++        tokens = Math.max(tokens, 16000);
+         continue;
+       }
++      const t = (j?.content || []).map((c) => c.text || "").join("");
++      const m = t.match(/\{[\s\S]*\}/);
++      if (!m) { err = "respuesta sin JSON [" + model + "]"; continue; }
+       try {
+-        return {
+-          j: JSON.parse(m[0]),
+-          err: null,
+-          modelo: model,
+-          usage: j?.usage || null
+-        };
+-      } catch  {
++        const parsed = JSON.parse(m[0]);
++        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
++            (parsed.lineas != null && (!Array.isArray(parsed.lineas) || parsed.lineas.some((l) => !l || typeof l !== "object" || Array.isArray(l))))) {
++          err = "La respuesta del lector no contiene líneas válidas [" + model + "]";
++          continue;
++        }
++        return { j: parsed, err: null, modelo: model, usage: j?.usage || null };
++      } catch {
+         err = "JSON inválido [" + model + "]";
+         continue;
+       }
+     } catch (e) {
++      if (e?.name === "TimeoutError" || Date.now() >= deadline) {
++        err = "La lectura del documento superó el tiempo máximo";
++        break;
++      }
+       err = "fetch: " + String(e?.message || e).slice(0, 120) + " [" + model + "]";
++    } finally {
++      clearTimeout(to);
+     }
+   }
+-  return {
+-    j: null,
+-    err
+-  };
++  return { j: null, err };
+ }
+ const sumL = (px)=>(px?.lineas || []).reduce((s, l)=>s + (Number(l.total ?? l.cantidad * l.valor_u) || 0), 0);
+ const cuadra = (px)=>px && px.total != null && (px.lineas || []).length && Math.abs(sumL(px) - Number(px.total)) <= Math.max(1, Number(px.total) * 0.005);
+@@ -490,7 +502,10 @@
+   });
+ }
+ // Lectura completa. auto=false ⇒ solo IA sobre PDF (comportamiento anterior, con error visible).
+-export async function leerDoc(bytes, tipo, prompt, auto) {
++export async function leerDoc(bytes, tipo, prompt, auto, deadline = Date.now() + LECTURA_BUDGET_MS) {
++  return await IA_DEADLINE.run(deadline, () => leerDocInterno(bytes, tipo, prompt, auto));
++}
++async function leerDocInterno(bytes, tipo, prompt, auto) {
+   const info = {
+     fuente: null,
+     ia_error: null,
