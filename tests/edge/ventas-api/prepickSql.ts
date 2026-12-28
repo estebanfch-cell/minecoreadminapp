@@ -2,6 +2,15 @@
 // prepick_list solo lee. prepick_reservar escribe la reserva, no el stock.
 // prepick_convertir, al recibir, crea el pick de lo ya recibido y no repite la misma clave.
 import { asignar, aplicarRecepcion, puedePrepick, planDividir, PERM } from "./prepick.ts";
+// MD-69 REGLA PERMANENTE: cantidad esperada de una línea para Pre-preparar.
+// Al pre-recibir, costeo-api guarda qty_pre = mínimo(qty_factura, qty_po_pend) si la línea está ok; si no, 0.
+// Desde ese momento qty_pre manda, aunque sea menor o mayor que el packing o no exista packing.
+// Antes de pre-recibir, qty_pre vale 0 por defecto: se usa qty_packing.
+// Lo disponible siempre resta qty_recibida (lo que ya entró al inventario). Misma regla en app.prepick_ajeno.
+export const cantidadPrepickSql = (l = "l", i = "i") =>
+  `(case when ${i}.estado in ('pre_recibido','recibido','cerrado','reabierto') and ${l}.qty_pre is not null then ${l}.qty_pre else coalesce(nullif(${l}.qty_pre,0), ${l}.qty_packing, 0) end)`;
+const CANT = cantidadPrepickSql();
+const PENDIENTE = `greatest(${CANT}-coalesce(l.qty_recibida,0),0)`;
 const U = (x)=>/^[0-9a-f-]{36}$/i.test(String(x || "")) ? String(x) : "";
 async function actorOk(sql, actor) {
   const [u] = await sql`select rol, modulos, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${actor}) limit 1`;
@@ -13,11 +22,11 @@ export async function prepick(op, b, sql, actor, loc) {
   if (op !== "prepick_costeos" && op !== "prepick_list" && op !== "prepick_reservar" && op !== "prepick_convertir" && op !== "prepick_dividir") return null;
   if (op !== "prepick_convertir") await actorOk(sql, actor);
   if (op === "prepick_costeos") {
-    // b587: costeos con packing aún por recibir (para el selector de Pre-preparar).
+    // b587 / MD-69: costeos con unidades pre-recibidas o en packing aún por recibir (para el selector de Pre-preparar).
     const rows = await sql`select i.id, i.codigo, i.estado, i.fecha::text fecha,
-        count(distinct l.product_id)::int productos, sum(greatest(coalesce(l.qty_packing,0)-coalesce(l.qty_recibida,0),0))::float unidades
+        count(distinct l.product_id)::int productos, sum(${sql.unsafe(PENDIENTE)})::float unidades
       from app.costeo_imports i join app.costeo_lines l on l.import_id=i.id
-      where l.qty_packing is not null and l.product_id is not null and coalesce(l.qty_packing,0)-coalesce(l.qty_recibida,0) > 0
+      where l.product_id is not null and ${sql.unsafe(PENDIENTE)} > 0
         and coalesce(i.estado,'') not ilike 'anul%' and coalesce(i.estado,'') not ilike 'cerrad%' and coalesce(i.estado,'') <> 'recibido' and not coalesce(i.prueba,false)
       group by i.id order by i.fecha desc nulls last, i.codigo desc`;
     return {
@@ -153,8 +162,9 @@ async function armar(sql, codigo, id, loc, bloquear) {
   }
   if (!imp) throw new Error("No encontré el costeo «" + String(codigo || "").trim() + "». Usa el código, por ejemplo MCOR-02.3.5.13 o 02.3.5.13.");
   if (bloquear) await sql`lock table app.so_prepick in row exclusive mode`;
-  const packRows = await sql`select product_id, sum(greatest(coalesce(qty_packing,0)-coalesce(qty_recibida,0),0))::float q
-    from app.costeo_lines where import_id=${imp.id} and product_id is not null and qty_packing is not null group by 1`;
+  const packRows = await sql`select l.product_id, sum(${sql.unsafe(PENDIENTE)})::float q
+    from app.costeo_lines l join app.costeo_imports i on i.id=l.import_id
+    where l.import_id=${imp.id} and l.product_id is not null group by 1`;
   const pack = {};
   for (const r of packRows)if (r.q > 0) pack[r.product_id] = r.q;
   const ids = Object.keys(pack);
