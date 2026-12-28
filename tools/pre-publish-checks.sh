@@ -40,7 +40,7 @@ timeout 30 deno run -A tests/cxp_retenciones_b772.ts
 echo "== b772: Caja a 30 días y retenciones en el dashboard (Chromium 390 y 1280) =="
 timeout 180 python3 tests/caja_retenciones_ui_b772.py
 echo "== b773: sql.begin no usa el sql externo (deadlock max:1) =="
-timeout 30 node tests/lint_sql_begin_b773.cjs tests/edge/ventas-api
+timeout 60 node tests/lint_sql_begin_b773.cjs tests/edge/ventas-api
 echo "== b773: patrón corregido de save no se cuelga con postgres.js max:1 (pglite) =="
 timeout 40 node tests/sql_begin_no_deadlock_b773.mjs
 echo "== b773: ante timeout de guardado el front verifica en el servidor; OV despachada no pide stock =="
@@ -64,4 +64,7 @@ echo "== b781: botón Claude en la barra superior, entre el logo y las iniciales
 timeout 180 python3 tests/asistente-header-b781.py
 echo "== b782 MD-55: página pública /cobranza/<token> y panel Escalera (admin), sin envíos =="
 timeout 180 python3 tests/cobranza_escalera_b782.py
+echo "== b783 MD-68: lectura de documentos de Costeo; tiempo suficiente, cola, errores y reintento =="
+timeout 30 node tests/costeo-lectura-b783.mjs
+timeout 60 deno run -A --no-check tests/costeo-lectura-backend-b783.ts
 echo "OK pre-publish-checks"

@@ -17,6 +17,8 @@ function loadMods() {
   const roots = [
     process.cwd(),
     path.join(path.dirname(self), '../../t'),
+    path.join(path.dirname(self), '..'),
+    '/workspace/minecore-test-deps',
     '/workspace/b773-so-borrar/t',
     process.env.B773_TS_ROOT || '',
   ].filter(Boolean);

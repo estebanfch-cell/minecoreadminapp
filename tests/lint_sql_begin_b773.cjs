@@ -5,7 +5,7 @@
 // b772 / MCOR-SO-001333 «borrar línea no se guarda»).
 // Permitido dentro: t`...`, t.json(), sql.json() (no consulta).
 // Si el callback sombrea el nombre (`sql.begin(async (sql)=>{...})`), se acepta.
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), os = require('os');
 function loadTs() {
   const tries = [];
   tries.push(() => require('typescript'));
@@ -14,6 +14,8 @@ function loadTs() {
     path.dirname(__filename),
     path.join(path.dirname(__filename), '..'),
     path.join(path.dirname(__filename), '../../t'),
+    '/workspace/minecore-test-deps',
+    path.join(os.tmpdir(), 'minecore-test-deps'),
     '/workspace/b773-so-borrar/t',
     process.env.B773_TS_ROOT || '',
   ].filter(Boolean);
@@ -24,7 +26,19 @@ function loadTs() {
   for (const t of tries) {
     try { return t(); } catch (e) { last = e; }
   }
-  throw new Error('falta el paquete typescript (npm i typescript). ' + (last && last.message || ''));
+  // REGLA PERMANENTE: la dependencia no debe depender de la carpeta de una tarea anterior.
+  // Si falta, se instala la versión fijada fuera del repo; si no se puede instalar, el check falla.
+  const tmp = path.join(os.tmpdir(), 'minecore-test-deps');
+  try {
+    fs.mkdirSync(tmp, { recursive: true });
+    const manifest = path.join(tmp, 'package.json');
+    if (!fs.existsSync(manifest)) fs.writeFileSync(manifest, '{"name":"minecore-test-deps","private":true}\n');
+    const r = require('child_process').spawnSync('npm', ['i', '--silent', '--no-audit', '--no-fund', '--ignore-scripts', 'typescript@5.9.3'], { cwd: tmp, stdio: 'inherit', timeout: 25000 });
+    if (r.status !== 0) throw new Error('no se pudo instalar typescript@5.9.3');
+    return require(path.join(tmp, 'node_modules', 'typescript'));
+  } catch (e) {
+    throw new Error('falta el paquete typescript (npm i typescript). ' + (last && last.message || '') + ' / ' + e.message);
+  }
 }
 const ts = loadTs();
 const dir = process.argv[2];
