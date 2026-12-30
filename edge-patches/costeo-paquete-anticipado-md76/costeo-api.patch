@@ -1,0 +1,389 @@
+--- a/index.ts
++++ b/index.ts
+@@ -4225,6 +4225,28 @@
+     };
+   }
+   if (op === "costeo_cerrar") return await cerrar(sql, imp, actor1);
++  /* MD-76: paquete a contabilidad anticipado (antes de la recepción física). Interruptor por usuario ~costeo.e.paquete_anticipado=1 (apagado por defecto). dry=true ⇒ solo lectura. */
++  if (op === "costeo_paquete_anticipado") {
++    if (!await paqAntPuede(sql, actor1)) throw new Error("«Enviar a contabilidad (anticipado)» está apagado para tu usuario");
++    return await cerrar(sql, imp, actor1, {
++      anticipado: true,
++      dry: b.dry === true
++    });
++  }
++  /* MD-76: descarga de un ZIP del paquete anticipado guardado en Storage. Solo lectura. */
++  if (op === "costeo_paquete_zip") {
++    if (!await paqAntPuede(sql, actor1)) throw new Error("«Enviar a contabilidad (anticipado)» está apagado para tu usuario");
++    const todos = [
++      ...imp.cierre?.paquete_anticipado?.zips || [],
++      ...(imp.cierre?.paquete_anticipado?.anteriores || []).flatMap((a: any)=>a.zips || [])
++    ];
++    const z = todos.find((x)=>x.path && x.path === b.path);
++    if (!z) throw new Error("ZIP no encontrado en este costeo");
++    return {
++      nombre: z.nombre,
++      base64: b64e(await get(z.path))
++    };
++  }
+   /* r584 (OK EFCH t1354u): rehacer el ZIP a Stratega de un costeo cerrado con todos sus documentos. Conserva COSTEO y LOTE del ZIP original; respaldo en _stratega/_prev/. No toca contabilidad ni correo. Sin confirmar=true solo muestra. */ if (op === "costeo_rehacer_zip") {
+     if (imp.estado !== "cerrado") throw new Error("Solo costeos cerrados");
+     const { zipSync, unzipSync } = await import("npm:fflate@0.8.2");
+@@ -4569,6 +4591,11 @@
+ /* t2087u EFCH: conteo de packing → Recepción del costeo. Los packings sin código impreso (p. ej. Displa/BP Supply) no se ligaban a producto,
+    así el conteo enviado (packing_doc_conteo) nunca llegaba a costeo_lines. Solo LECTURA: devuelve el conteo sugerido por línea; no guarda ni recibe nada.
+    Interruptor por usuario ~costeo.e.conteo_packing=1. */ const CPK_PERM = "~costeo.e.conteo_packing=1";
++const PAQ_ANT_PERM = "~costeo.e.paquete_anticipado=1";
++async function paqAntPuede(sql, actor1) {
++  const [u] = await sql`select modulos, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${String(actor1 || "")}) limit 1`;
++  return !!u && u.activo !== false && (u.modulos || []).includes(PAQ_ANT_PERM);
++}
+ async function cpkPuede(sql, actor1) {
+   const [u] = await sql`select modulos, coalesce(activo,true) activo from app.portal_users where lower(nombre)=lower(${String(actor1 || "")}) limit 1`;
+   return !!u && u.activo !== false && (u.modulos || []).includes(CPK_PERM);
+@@ -5508,9 +5535,20 @@
+   };
+ }
+ // ---- cierre: lote MCOR-06 por proveedor (contador central) → ZIP por proveedor (costeo + lote + facturas) → BORRADOR a Stratega con copia a EFCH ----
+-async function cerrar(sql, imp, actor1) {
+-  const T = !!imp.prueba; // b358-prueba: ensayo de cierre — lotes de referencia, ZIP devuelto en base64, sin Storage, sin contador, sin correo
+-  if (imp.estado !== "recibido" && !(T && imp.estado === "pre_recibido")) throw new Error("Primero recibe la importación");
++async function cerrar(sql, imp, actor1, modo: any = null) {
++  /* MD-76 (EFCH 2026-12-30): paquete a contabilidad ANTICIPADO, antes de la recepción física. Mismo generador del cierre.
++     modo.anticipado: sin lotes MCOR-06, sin cambiar estado/stock, inventario con cantidades «por recibir» marcadas PENDIENTE DE RECEPCIÓN FÍSICA.
++     modo.dry: solo lectura (ZIP en base64, sin Storage, sin borrador, sin historial). */
++  const ANT = !!(modo && modo.anticipado), DRY = ANT && (!!modo.dry || !!imp.prueba);
++  const POST = !ANT && !!(imp.cierre && imp.cierre.paquete_anticipado); // cierre normal después de un paquete anticipado ⇒ «actualización post-recepción»
++  const T = !!imp.prueba || DRY; // b358-prueba: ensayo de cierre — lotes de referencia, ZIP devuelto en base64, sin Storage, sin contador, sin correo
++  if (ANT) {
++    if (imp.historico) throw new Error("Costeo histórico: no aplica");
++    if (![
++      "aprobado",
++      "pre_recibido"
++    ].includes(imp.estado)) throw new Error("El paquete anticipado se arma con el costeo aprobado o pre-recibido (antes de recibir). Estado actual: " + imp.estado);
++  } else if (imp.estado !== "recibido" && !(T && imp.estado === "pre_recibido")) throw new Error("Primero recibe la importación");
+   const { zipSync } = await import("npm:fflate@0.8.2");
+   const { L } = await carga(sql, imp.id);
+   const mk = await markupDef(sql);
+@@ -5518,7 +5556,7 @@
+   const xCost = await costeoXlsx(imp, c.lineas.map((l, i)=>({
+       ...l,
+       po: L[i].po
+-    })), c.totales, mk, obsTexto(imp, L));
++    })), c.totales, mk, ANT ? ["ANTICIPADO — ENVIADO ANTES DE LA RECEPCIÓN FÍSICA. Para registrar la compra y los pagos; no ingresar inventario como recibido.", ...obsTexto(imp, L)] : POST ? ["ACTUALIZACIÓN POST-RECEPCIÓN — reemplaza el paquete anticipado enviado antes de la recepción física.", ...obsTexto(imp, L)] : obsTexto(imp, L));
+   const provs = [
+     ...new Set(L.map((x)=>x.proveedor || "SIN PROVEEDOR"))
+   ];
+@@ -5532,10 +5570,18 @@
+     errLect.push(`${d.tipo} ${d.numero || ""} «${d.nombre}»: ${e.message}`);
+   }
+   if (errLect.length) throw new Error("No se pudo leer de Storage (el costeo no se cerró, sin borrador): " + errLect.join("; "));
++  if (ANT) {
++    if (!L.length) throw new Error("El costeo no tiene líneas; no se armó el paquete anticipado");
++    if (!DRY && faltan.length) throw new Error("Faltan documentos, no se armó el paquete anticipado ni el borrador: " + faltan.join("; "));
++  }
+   const zips = [], lotes = [];
+   for (const pv of provs){
+     const Lp = L.filter((x)=>(x.proveedor || "SIN PROVEEDOR") === pv);
+-    let [lo] = T ? [
++    let [lo] = ANT ? [
++      {
++        numero: null
++      }
++    ] : T ? [
+       {
+         numero: 9000 + provs.indexOf(pv)
+       }
+@@ -5556,12 +5602,23 @@
+       const su = suMap.get(String(x.id));
+       const prev = Math.max(0, o.q - (x.qty_po_pend ?? 0) - 0);
+       let rec = T ? x.estado === "ok" ? Math.min(x.qty_contada ?? x.qty_factura ?? 0, x.qty_po_pend ?? 0) : 0 : x.qty_recibida || 0;
+-      if (su) rec = 0; /* la línea facturada no se recibe en este costeo (entra el sustituto por este Recibir o por OC aparte) */ 
++      let porRec = 0;
++      if (ANT) {
++        // «por recibir» = lo pre-recibido (factura/packing, tope pendiente de la OC) menos lo que ya entró por packing; nunca se presenta como recibido en bodega
++        const base = x.qty_pre ?? (x.qty_packing != null ? Math.min(x.qty_packing, x.qty_factura ?? x.qty_packing) : x.qty_factura) ?? 0;
++        porRec = x.estado === "ok" ? Math.max(0, Math.min(base, x.qty_po_pend ?? base) - (x.qty_recibida || 0)) : 0;
++        rec = porRec;
++      }
++      if (su) {
++        rec = 0;
++        porRec = 0;
++      } /* la línea facturada no se recibe en este costeo (entra el sustituto por este Recibir o por OC aparte) */ 
+       const lleg = su ? 0 : x.qty_contada ?? x.qty_factura ?? 0, back = su ? 0 : Math.max(0, (x.qty_po_pend ?? 0) - rec);
+       const notaSu = notaSustConta(su);
+       const notas = [
+         x.observacion,
+-        notaSu
++        notaSu,
++        ANT && porRec > 0 ? `POR RECIBIR ${porRec} — PENDIENTE DE RECEPCIÓN FÍSICA (no ingresar a inventario todavía)` : null
+       ].filter((s, i, a)=>s && a.indexOf(s) === i).join(" · ");
+       filas.push({
+         item: x.item,
+@@ -5577,7 +5634,7 @@
+         categoria: pr?.cat || pr?.categoria_contable || "",
+         codigo_contable: pr?.codigo_contable || "",
+         notas,
+-        estado: x.estado === "nota_credito" ? "NO RECIBIDO — NOTA DE CRÉDITO" : su ? su.estado === "info" ? "NO RECIBIDO — llegó " + su.recibido_sku + " ×" + su.qty + ", ingresado por OC aparte" : "NO RECIBIDO — SUSTITUIDO (llegó " + su.recibido_sku + " ×" + su.qty + "; cruce pendiente)" : x.estado !== "ok" ? "PENDIENTE CONFIRMACIÓN EFCH (no recibido)" : back > 0 ? `RECIBIDO PARCIAL — backorder ${back}` : "RECIBIDO"
++        estado: ANT && !(x.estado === "nota_credito" || su || x.estado !== "ok") ? (porRec > 0 ? `PENDIENTE DE RECEPCIÓN FÍSICA — por recibir ${porRec}` : (x.qty_recibida || 0) > 0 ? "RECIBIDO POR PACKING" : "PENDIENTE DE RECEPCIÓN FÍSICA") : x.estado === "nota_credito" ? "NO RECIBIDO — NOTA DE CRÉDITO" : su ? su.estado === "info" ? "NO RECIBIDO — llegó " + su.recibido_sku + " ×" + su.qty + ", ingresado por OC aparte" : "NO RECIBIDO — SUSTITUIDO (llegó " + su.recibido_sku + " ×" + su.qty + "; cruce pendiente)" : x.estado !== "ok" ? "PENDIENTE CONFIRMACIÓN EFCH (no recibido)" : back > 0 ? `RECIBIDO PARCIAL — backorder ${back}` : "RECIBIDO"
+       });
+     }
+     const facs = [
+@@ -5585,10 +5642,10 @@
+     ], ocs = [
+       ...new Set(Lp.map((x)=>x.po).filter(Boolean))
+     ];
+-    const xl = await loteXlsx(imp, lo.numero, pv, facs, ocs, filas);
++    const xl = await loteXlsx(imp, lo.numero, pv, facs, ocs, filas, ANT ? "anticipado" : POST ? "post" : null);
+     const dir = `${imp.codigo} - ${pv}/`, files = {
+       [dir + `COSTEO ${imp.codigo}.xlsx`]: xCost,
+-      [dir + `MCOR-06.${lo.numero}-LOTE ${lo.numero}.xlsx`]: xl
++      [dir + (ANT ? `INVENTARIO CONTA ${imp.codigo} - ANTICIPADO (PENDIENTE DE RECEPCION FISICA).xlsx` : `MCOR-06.${lo.numero}-LOTE ${lo.numero}.xlsx`)]: xl
+     };
+     const pids = new Set(Lp.map((x)=>x.po_id));
+     void pids;
+@@ -5604,16 +5661,34 @@
+     const z = zipSync(files, {
+       level: 6
+     });
++    if (ANT && !DRY) {
++      const zp = await put(`costeo/${imp.codigo}/_stratega/anticipado/${Date.now()} - ${imp.codigo} - ${pv}.zip`, z, "application/zip");
++      zips.push({
++        proveedor: pv,
++        nombre: `${imp.codigo} - ${pv} - ANTICIPADO.zip`,
++        path: zp,
++        bytes: z.length,
++        lote: null,
++        facturas: facs,
++        docs: docsIn,
++        archivos: Object.keys(files),
++        por_recibir: filas.reduce((a, f)=>a + (+f.recibida || 0), 0)
++      });
++      continue;
++    }
+     if (T) {
+       zips.push({
+         proveedor: pv,
+-        nombre: `${imp.codigo} - ${pv}.zip`,
++        nombre: ANT ? `${imp.codigo} - ${pv} - ANTICIPADO.zip` : `${imp.codigo} - ${pv}.zip`,
+         bytes: z.length,
+         lote: lo.numero,
+         facturas: facs,
+         docs: docsIn,
+         archivos: Object.keys(files),
+-        base64: imp.prueba === "check" ? undefined : b64e(z)
++        ...(ANT ? {
++          por_recibir: filas.reduce((a, f)=>a + (+f.recibida || 0), 0)
++        } : {}),
++        base64: imp.prueba === "check" && !DRY ? undefined : b64e(z)
+       });
+       lotes.push(lo.numero);
+       continue;
+@@ -5633,7 +5708,124 @@
+     });
+     lotes.push(lo.numero);
+   }
+-  const correoHtml = (pre = "")=>pre + `<p>Estimados,</p><p>Adjunto la información de la importación <b>${imp.codigo}</b>, un ZIP por proveedor:</p><ul>${zips.map((z)=>`<li><b>${z.nombre}</b>:<ul>${z.archivos.map((a)=>`<li>${a.split("/").slice(1).join("/")}</li>`).join("")}</ul></li>`).join("")}</ul>`;
++  const AVISO_ANT = `<p><b>PAQUETE ANTICIPADO — ENVIADO ANTES DE LA RECEPCIÓN FÍSICA.</b> La mercadería de la importación <b>${imp.codigo}</b> todavía no se recibe en bodega. El archivo de inventario muestra las cantidades <b>POR RECIBIR</b> (factura/packing) marcadas «PENDIENTE DE RECEPCIÓN FÍSICA»: sirve para registrar la compra y los pagos, <b>no</b> para ingresar inventario como recibido. Después de la recepción física se enviará la actualización con las cantidades realmente recibidas.</p>`;
++  const AVISO_POST = POST ? `<p><b>ACTUALIZACIÓN POST-RECEPCIÓN.</b> Esta importación ya fue recibida físicamente. Este paquete reemplaza al paquete anticipado enviado antes de la recepción${imp.cierre?.paquete_anticipado?.at ? " el " + new Date(imp.cierre.paquete_anticipado.at).toLocaleDateString("es-EC", {
++    timeZone: "America/Guayaquil"
++  }) : ""}: el archivo de inventario trae las cantidades realmente recibidas.</p>` : "";
++  const correoHtml = (pre = "")=>pre + (ANT ? AVISO_ANT : AVISO_POST) + `<p>Estimados,</p><p>Adjunto la información de la importación <b>${imp.codigo}</b>, un ZIP por proveedor:</p><ul>${zips.map((z)=>`<li><b>${z.nombre}</b>:<ul>${z.archivos.map((a)=>`<li>${a.split("/").slice(1).join("/")}</li>`).join("")}</ul></li>`).join("")}</ul>`;
++  if (ANT && DRY) return {
++    anticipado: true,
++    dry: true,
++    estado: imp.estado,
++    faltan,
++    borrador: faltan.length ? "no_se_crearia" : "se_crearia",
++    correo_html: correoHtml(),
++    zips,
++    correo: {
++      to: STRATEGA.to,
++      cc: STRATEGA.cc,
++      subject: `${imp.codigo} — ANTICIPADO (antes de recepción física)`,
++      estado: "no_creado_dry"
++    }
++  };
++  if (ANT) {
++    const draft = {
++      ...STRATEGA,
++      subject: `${imp.codigo} — ANTICIPADO (antes de recepción física)`,
++      html: correoHtml() + "<p>Costo en bodega: US$ " + r2(c.totales.AF).toLocaleString("en-US", { minimumFractionDigits: 2 }) + " · FOB US$ " + r2(c.totales.M).toLocaleString("en-US", { minimumFractionDigits: 2 }) + " · ISD US$ " + r2(c.totales.AE).toLocaleString("en-US", { minimumFractionDigits: 2 }) + ".</p><p>Saludos,</p>",
++      adjuntos: zips.map((z)=>z.nombre),
++      estado: "borrador_pendiente"
++    };
++    const MU = Deno.env.get("MC_MAILER_URL"), MT = Deno.env.get("MC_MAILER_TOKEN");
++    if (faltan.length) draft.error = "Faltan documentos en el ZIP, no se creó el borrador: " + faltan.join("; ");
++    else if (MU && MT) {
++      const total = zips.reduce((a, z)=>a + z.bytes, 0);
++      if (total < 20 * 1024 * 1024) {
++        const att = [];
++        for (const z of zips)att.push({
++          filename: z.nombre,
++          mimeType: "application/zip",
++          base64: b64e(await get(z.path))
++        });
++        // SOLO BORRADOR: mode fijo 'draft'; este código nunca envía
++        let r = await fetch(MU, {
++          method: "POST",
++          headers: {
++            "content-type": "application/json"
++          },
++          body: JSON.stringify({
++            token: MT,
++            mode: "draft",
++            to: STRATEGA.to,
++            cc: STRATEGA.cc,
++            subject: draft.subject,
++            htmlBody: draft.html,
++            attachments: att
++          }),
++          redirect: "manual"
++        });
++        if ([
++          301,
++          302,
++          303,
++          307,
++          308
++        ].includes(r.status) && r.headers.get("location")) r = await fetch(r.headers.get("location"));
++        const j = await r.json().catch(()=>({
++            ok: false,
++            error: "mailer HTTP " + r.status
++          }));
++        if (j.ok) Object.assign(draft, {
++          estado: "borrador_gmail",
++          draftId: j.draftId,
++          messageId: j.messageId
++        });
++        else draft.error = j.error;
++      } else draft.error = "ZIPs > 20 MB: adjuntar a mano";
++    } else draft.error = "Mailer no configurado en el servidor: el borrador queda en Minecore";
++    const prevA = imp.cierre?.paquete_anticipado;
++    const reg = {
++      at: new Date().toISOString(),
++      por: actor1,
++      estado_costeo: imp.estado,
++      zips: zips.map(({ base64, ...z })=>z),
++      correo: draft,
++      veces: (prevA?.veces || 0) + 1,
++      anteriores: [
++        ...prevA?.anteriores || [],
++        ...prevA ? [
++          {
++            at: prevA.at,
++            por: prevA.por,
++            zips: (prevA.zips || []).map((z)=>({
++                nombre: z.nombre,
++                path: z.path
++              }))
++          }
++        ] : []
++      ].slice(-10)
++    };
++    // No cambia estado, stock, lotes ni cierre.zips: solo registra el paquete anticipado.
++    await sql`update app.costeo_imports set cierre=coalesce(cierre,'{}'::jsonb)||jsonb_build_object('paquete_anticipado', ${sql.json(reg)}::jsonb), updated_at=now() where id=${imp.id}`;
++    await audit(sql, imp.id, actor1, "paquete_anticipado", {
++      estado_costeo: imp.estado,
++      zips: zips.map((z)=>({
++          nombre: z.nombre,
++          por_recibir: z.por_recibir
++        })),
++      correo: draft.estado,
++      nota: "Paquete a contabilidad ANTES de la recepción física (cantidades por recibir, pendiente de recepción física)"
++    });
++    return {
++      anticipado: true,
++      faltan,
++      zips: await Promise.all(zips.map(async (z)=>({
++          ...z,
++          url: await signed(z.path)
++        }))),
++      correo: draft
++    };
++  }
+   if (T) return {
+     prueba: true,
+     faltan,
+@@ -5664,7 +5856,7 @@
+   })} · incremento ${(c.totales.incremento * 100).toFixed(2)}%.</p>` + (notas ? `<p>Notas:</p><ul>${notas}</ul>` : "") + `<p>Saludos,</p>`;
+   const draft = {
+     ...STRATEGA,
+-    subject: imp.codigo,
++    subject: POST ? imp.codigo + " — ACTUALIZACIÓN POST-RECEPCIÓN" : imp.codigo,
+     html,
+     adjuntos: zips.map((z)=>z.nombre),
+     estado: "borrador_pendiente"
+@@ -5691,7 +5883,7 @@
+           mode: "draft",
+           to: STRATEGA.to,
+           cc: STRATEGA.cc,
+-          subject: imp.codigo,
++          subject: draft.subject,
+           htmlBody: html,
+           attachments: att
+         }),
+@@ -5737,7 +5929,12 @@
+   await cerrarAviso(sql, "costeo", imp.codigo, actor1);
+   await audit(sql, imp.id, actor1, "cerrar", {
+     lotes,
+-    correo: draft.estado
++    correo: draft.estado,
++    ...(POST ? {
++      actualizacion_post_recepcion: true,
++      paquete_anticipado_at: imp.cierre.paquete_anticipado.at,
++      paquete_anticipado_por: imp.cierre.paquete_anticipado.por
++    } : {})
+   });
+   return {
+     cerrado: true,
+--- a/excel.ts
++++ b/excel.ts
+@@ -378,7 +378,7 @@
+   });
+   return new Uint8Array(await wb.xlsx.writeBuffer());
+ }
+-export async function loteXlsx(imp, lote, prov, facturas, ocs, filas) {
++export async function loteXlsx(imp, lote, prov, facturas, ocs, filas, marca: any = null) {
+   const wb = await wbNew();
+   const ws = wb.addWorksheet("INVENTARIO CONTA");
+   logo(wb, ws, {
+@@ -396,6 +396,30 @@
+   ws.getCell("B21").value = "ENVIADO A CONTABILIDAD: ";
+   ws.getCell("E21").value = "PENDIENTE";
+   ws.getCell("H21").value = `MCOR-06.${lote}-LOTE ${lote}`;
++  /* MD-76: marca de paquete anticipado / actualización post-recepción (sin marca = archivo de cierre idéntico al de siempre) */
++  if (marca === "anticipado") {
++    ws.getCell("H21").value = "LOTE MCOR-06: se asigna al cierre, después de la recepción";
++    ws.getCell("B22").value = "ANTICIPADO — ENVIADO ANTES DE LA RECEPCIÓN FÍSICA";
++    ws.getCell("B23").value = "«CANT. POR RECIBIR (PENDIENTE)» = cantidad de la factura/packing que todavía no se recibe. NO ingresar a inventario como recibido hasta la recepción física; después se enviará la actualización post-recepción.";
++    for (const a of [
++      "B22",
++      "B23"
++    ])ws.getCell(a).font = {
++      bold: true,
++      color: {
++        argb: "FFC00000"
++      }
++    };
++
++  } else if (marca === "post") {
++    ws.getCell("B22").value = "ACTUALIZACIÓN POST-RECEPCIÓN — reemplaza el paquete anticipado enviado antes de la recepción física";
++    ws.getCell("B22").font = {
++      bold: true,
++      color: {
++        argb: "FFC00000"
++      }
++    };
++  }
+   const H = [
+     "ÍTEM",
+     "CANT. ORDENADA",
+@@ -413,6 +437,7 @@
+     "NOTAS",
+     "ESTADO"
+   ];
++  if (marca === "anticipado") H[3] = "CANT. POR RECIBIR (PENDIENTE)";
+   H.forEach((h, i)=>{
+     const c = ws.getCell(24, 2 + i);
+     c.value = h;
