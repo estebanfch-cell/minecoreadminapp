@@ -3,7 +3,9 @@
   if(window.MC_COB_PUB)return;window.MC_COB_PUB=1;
   var API='https://bklbvwpkrdaojbezljsd.supabase.co/functions/v1/cobranza-api';
   var m=location.pathname.match(/^\/cobranza\/([^\/]+)\/?$/);
-  var TOKEN=m?decodeURIComponent(m[1]):(window.MC_COB_TOKEN||'');
+  var _rawTok=m?decodeURIComponent(m[1]):(window.MC_COB_TOKEN||'');
+  var TOKEN=_rawTok.trim().replace(/[.,;:!?)\]>'"]+$/,'');
+  if(m&&TOKEN&&TOKEN!==_rawTok){try{history.replaceState(null,'','/cobranza/'+encodeURIComponent(TOKEN)+location.search);}catch(e){}}
   var D=null,accion='',prevTimer=0,prevN=0,busy=0,flash='';
   function root(){var e=document.getElementById('mc-cob-pub');if(!e){e=document.createElement('div');e.id='mc-cob-pub';document.body.appendChild(e);}return e;}
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
