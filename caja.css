@@ -345,3 +345,29 @@ body.mc-caja-open #caja-screen{margin:0 -16px 0;height:calc(100dvh - 58px)}
 #caja-screen .field-label{color:#8fa3b8;font-size:11px;letter-spacing:.4px}
 #caja-screen button{font-family:inherit}
 #caja-screen .bottom-nav,#caja-screen .home-bar{background:#0f1720;border-color:#223142}
+
+/* b789 MD-79: «¿Factura a nombre de Minecore?» */
+.cj-fac-seg{display:flex;gap:8px}
+.cj-fac-opt{flex:1;padding:12px 10px;border:1.5px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font-size:15px;font-weight:700;cursor:pointer}
+.cj-fac-opt.on[data-v="si"]{background:#E6F6EC;border-color:#1E8E4E;color:#1E8E4E}
+.cj-fac-opt.on[data-v="no"]{background:#FDECEC;border-color:#C0392B;color:#C0392B}
+.cj-fac-opt.mini{flex:none;padding:4px 12px;font-size:12px;border-radius:8px}
+.cj-fac-field.falta{outline:2px solid #C0392B;outline-offset:4px;border-radius:8px}
+.cj-fac-hint{font-size:11px;color:var(--text3);margin-top:6px;min-height:14px}
+.cj-fac-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+.cj-fac-badge{display:inline-block;font-size:10px;font-weight:800;padding:3px 8px;border-radius:8px}
+.cj-fac-badge.si{background:#E6F6EC;color:#1E8E4E}
+.cj-fac-badge.no{background:#FDECEC;color:#C0392B}
+.cj-fac-badge.sd{background:var(--surface2,#eee);color:var(--text3,#777)}
+.cj-fac-edit{border:1px solid var(--border);background:var(--surface);color:var(--text2);font-size:10px;padding:2px 8px;border-radius:8px;cursor:pointer}
+.cj-fac-inline{display:inline-flex;gap:4px}
+.cj-fac-filt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0 12px}
+.cj-fac-filt-lbl{font-size:11px;color:var(--text3);font-weight:700}
+.cj-fac-chip{border:1px solid var(--border);background:var(--surface);color:var(--text2);font-size:11px;padding:5px 10px;border-radius:16px;cursor:pointer}
+.cj-fac-chip.on{background:#161926;color:#E8FF00;border-color:#161926}
+.cj-fac-res{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:8px 0 12px}
+.cj-fac-res-t{font-size:12px;font-weight:800;margin-bottom:6px}
+.cj-fac-tbl{width:100%;border-collapse:collapse;font-size:12px}
+.cj-fac-tbl th,.cj-fac-tbl td{padding:5px 4px;border-bottom:1px solid var(--border);text-align:right}
+.cj-fac-tbl th:first-child,.cj-fac-tbl td:first-child{text-align:left}
+.cj-fac-res-n{font-size:10px;color:var(--text3);margin-top:6px}
