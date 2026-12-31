@@ -1732,6 +1732,11 @@ async function vBalance(c){
       </div>
     </div>
 
+    <!-- b789 MD-79 -->
+    ${(()=>{try{ if(!entregas||!gastos) return ''; const d1=new Date(pd.fi+'T00:00:00'), d2=new Date(pd.ff+'T23:59:59');
+      const inP=x=>{const d=parseDateStr(((x['Fecha']||'').toString()).split(' ')[0]);return d&&d>=d1&&d<=d2;};
+      return cajaFacResumenHtml(entregas.filter(inP), gastos.filter(inP), 'Período actual · factura a nombre de Minecore'); }catch(e){ return ''; }})()}
+
     <!-- POR USUARIO -->
     ${balances.filter(b=>b.entregado>0||b.aprobado>0||b.pendiente>0).map(b=>{
       const co=col(b.usuario);
@@ -1794,6 +1799,133 @@ async function cajaYaGuardado(action,match,t0){
     return list.find(x=>{ if(cajaFechaMs(x['Fecha']||x['Fecha Solicitud'])<lim) return false; return Object.keys(match).every(k=>String(x[k]==null?'':x[k]).trim()===String(match[k]==null?'':match[k]).trim()); })||null;
   }catch(e){ return null; }
 }
+/* ═══ b789 MD-79: «¿Factura a nombre de Minecore?» en cada movimiento de Caja chica ═══
+   true = Sí, false = No, null/ausente = «Sin definir» (movimientos anteriores a b789).
+   Obligatorio (Sí/No, sin valor por defecto) al registrar gasto o entrega; editable después. */
+function cajaFacVal(row){
+  if(!row) return null;
+  const v=('Factura Minecore' in row)?row['Factura Minecore']:row.factura_minecore;
+  if(v===true||v==='true'||v==='t'||v==='si'||v==='Sí') return true;
+  if(v===false||v==='false'||v==='f'||v==='no'||v==='No') return false;
+  return null;
+}
+function cajaFacKey(row){ const v=cajaFacVal(row); return v===true?'si':v===false?'no':'sd'; }
+const CAJA_FAC_LBL={si:'Con factura Minecore',no:'Sin factura Minecore',sd:'Sin definir'};
+function cajaFacPick(prefix,val){
+  window._cajaFac=window._cajaFac||{};
+  window._cajaFac[prefix]=val;
+  document.querySelectorAll('[data-fac-pick="'+prefix+'"]').forEach(b=>{
+    const on=b.getAttribute('data-v')===val;
+    b.classList.toggle('on',on); b.setAttribute('aria-pressed',on?'true':'false');
+  });
+  const w=document.getElementById(prefix+'-fac'); if(w) w.classList.remove('falta');
+  const h=document.getElementById(prefix+'-fac-hint');
+  if(h) h.textContent = val==='si' ? 'Adjunta la foto de la factura a nombre de Minecore si la tienes (opcional).'
+    : val==='no' ? 'Quedará como gasto SIN factura a nombre de Minecore para contabilidad.' : '';
+}
+function cajaFacSel(prefix){ const v=(window._cajaFac||{})[prefix]; return (v==='si'||v==='no')?v:null; }
+function cajaFacReset(prefix){ if(window._cajaFac) delete window._cajaFac[prefix]; }
+function cajaFacCampoHtml(prefix){
+  cajaFacReset(prefix);
+  return `<div class="field-group cj-fac-field" id="${prefix}-fac">
+    <label class="field-label">¿Factura a nombre de Minecore? <span style="color:var(--err-tx,#c0392b)">*</span></label>
+    <div class="cj-fac-seg" role="group" aria-label="¿Factura a nombre de Minecore?">
+      <button type="button" class="cj-fac-opt" data-fac-pick="${prefix}" data-v="si" aria-pressed="false" onclick="cajaFacPick('${prefix}','si')">Sí</button>
+      <button type="button" class="cj-fac-opt" data-fac-pick="${prefix}" data-v="no" aria-pressed="false" onclick="cajaFacPick('${prefix}','no')">No</button>
+    </div>
+    <div class="cj-fac-hint" id="${prefix}-fac-hint"></div>
+  </div>`;
+}
+function cajaFacExigir(prefix){
+  const v=cajaFacSel(prefix);
+  if(v) return v==='si';
+  const w=document.getElementById(prefix+'-fac');
+  if(w){ w.classList.add('falta'); try{ w.scrollIntoView({behavior:'smooth',block:'center'}); }catch(e){} }
+  toast('Indica si hay factura a nombre de Minecore: Sí o No');
+  return null;
+}
+function cajaFacPuedeEditar(tipo,row){
+  try{
+    if(!puedeInteractuar()) return false;
+    if(session&&session.rol==='admin') return true;
+    if(tipo!=='gasto') return false;
+    const u=String(row&&row['Usuario']||'');
+    return !!(session&&u&&u.toLowerCase()===String(session.usuario||'').toLowerCase());
+  }catch(e){ return false; }
+}
+function cajaFacBadgeHtml(tipo,row){
+  const k=cajaFacKey(row), id=String(row['ID']||'').replace(/'/g,'');
+  const txt=k==='si'?'🧾 Factura Minecore: Sí':k==='no'?'Factura Minecore: No':'Factura Minecore: Sin definir';
+  const edit=cajaFacPuedeEditar(tipo,row);
+  return `<div class="cj-fac-row"><span class="cj-fac-badge ${k}">${txt}</span>${edit?`<button type="button" class="cj-fac-edit" onclick="cajaFacEditar('${tipo}','${id}',this)">${k==='sd'?'Definir':'Cambiar'}</button>`:''}</div>`;
+}
+function cajaFacEditar(tipo,id,btn){
+  const row=btn&&btn.closest?btn.closest('.cj-fac-row'):null;
+  if(!row) return;
+  const old=row.querySelector('.cj-fac-inline');
+  if(old){ old.remove(); return; }
+  const sid=String(id).replace(/'/g,'');
+  const box=document.createElement('span');
+  box.className='cj-fac-inline';
+  box.innerHTML='<button type="button" class="cj-fac-opt mini" onclick="cajaFacGuardar(&#39;'+tipo+'&#39;,&#39;'+sid+'&#39;,true,this)">Sí</button><button type="button" class="cj-fac-opt mini" onclick="cajaFacGuardar(&#39;'+tipo+'&#39;,&#39;'+sid+'&#39;,false,this)">No</button>';
+  row.appendChild(box);
+}
+async function cajaFacGuardar(tipo,id,val,btn){
+  const box=btn&&btn.parentNode;
+  if(box) box.querySelectorAll('button').forEach(b=>b.disabled=true);
+  let res=null;
+  try{ res=await api({action:'editarFacturaMinecore',tipo:tipo,id:id,facturaMinecore:val}); }catch(e){ res={ok:false,error:'Error de conexión'}; }
+  if(!res||!res.ok){ if(box) box.querySelectorAll('button').forEach(b=>b.disabled=false); toast('No se guardó: '+((res&&res.error)||'error')); return; }
+  ['_cajGas','_cajEnt','_misGas','_pendGastos'].forEach(key=>{
+    (window[key]||[]).forEach(x=>{ if(String(x['ID'])===String(id)) x['Factura Minecore']=val; });
+  });
+  toast(val?'✓ Marcado: con factura Minecore':'✓ Marcado: sin factura Minecore');
+  try{ setView(activeView); }catch(e){}
+}
+function cajaFacBuscar(tipo,id){
+  const L=tipo==='gasto'?[].concat(window._cajGas||[],window._misGas||[],window._pendGastos||[]):(window._cajEnt||[]);
+  return L.find(x=>String(x['ID'])===String(id))||null;
+}
+function cajaFacFiltrar(list,f){
+  if(!f||f==='todas') return list;
+  return (list||[]).filter(x=>cajaFacKey(x)===f);
+}
+function cajaFacSetFiltro(scope,f){
+  window._facF=window._facF||{}; window._facF[scope]=f;
+  try{
+    if(scope==='hc') renderHistCaja(document.getElementById('content'));
+    else if(scope==='mg'){ const el=document.getElementById('gas-list'); if(el){ const g=cajaFacFiltrar(window._misGas||[],f); el.innerHTML=g.length?g.map(x=>gastoH(x,false)).join(''):empty('Sin gastos con este filtro'); }
+      document.querySelectorAll('[data-fac-f="mg"]').forEach(b=>b.classList.toggle('on',b.getAttribute('data-v')===f)); }
+    else if(scope==='ag') setView('aprobar-gastos');
+  }catch(e){}
+}
+function cajaFacFiltroDe(scope){ return ((window._facF||{})[scope])||'todas'; }
+function cajaFacFiltroHtml(scope){
+  const cur=cajaFacFiltroDe(scope);
+  const ops=[['todas','Todas'],['si','Con factura Minecore'],['no','Sin factura Minecore'],['sd','Sin definir']];
+  return `<div class="cj-fac-filt"><span class="cj-fac-filt-lbl">Factura a nombre de Minecore:</span>${ops.map(o=>`<button type="button" data-fac-f="${scope}" data-v="${o[0]}" class="cj-fac-chip${cur===o[0]?' on':''}" onclick="cajaFacSetFiltro('${scope}','${o[0]}')">${o[1]}</button>`).join('')}</div>`;
+}
+/* Resumen para contabilidad: subtotales por factura Minecore. Gastos rechazados no cuentan (igual que el saldo). */
+function cajaFacResumen(entregas,gastos){
+  const z=()=>({si:{n:0,m:0},no:{n:0,m:0},sd:{n:0,m:0}});
+  const out={entregas:z(),gastos:z()};
+  (entregas||[]).forEach(e=>{ const k=cajaFacKey(e); out.entregas[k].n++; out.entregas[k].m+=parseFloat(e['Monto ($)']||0)||0; });
+  (gastos||[]).filter(g=>g['Estado']!=='Rechazado').forEach(g=>{ const k=cajaFacKey(g); out.gastos[k].n++; out.gastos[k].m+=parseFloat(g['Monto ($)']||0)||0; });
+  ['entregas','gastos'].forEach(t=>['si','no','sd'].forEach(k=>{ out[t][k].m=Math.round(out[t][k].m*100)/100; }));
+  return out;
+}
+function cajaFacResumenHtml(entregas,gastos,titulo){
+  const R=cajaFacResumen(entregas,gastos);
+  const fila=(lbl,o)=>`<tr><td>${lbl}</td><td>${o.entregas.n} · $${o.entregas.m.toFixed(2)}</td><td>${o.gastos.n} · $${o.gastos.m.toFixed(2)}</td></tr>`;
+  return `<div class="cj-fac-res"><div class="cj-fac-res-t">${titulo||'Resumen por factura a nombre de Minecore'}</div>
+    <table class="cj-fac-tbl"><thead><tr><th></th><th>Entregas</th><th>Gastos</th></tr></thead><tbody>
+    ${fila('Con factura Minecore',{entregas:R.entregas.si,gastos:R.gastos.si})}
+    ${fila('Sin factura Minecore',{entregas:R.entregas.no,gastos:R.gastos.no})}
+    ${fila('Sin definir',{entregas:R.entregas.sd,gastos:R.gastos.sd})}
+    </tbody></table><div class="cj-fac-res-n">Gastos rechazados no incluidos. «Sin definir» = movimientos anteriores sin marcar.</div></div>`;
+}
+function cajaFacPdfTxt(row){ const k=cajaFacKey(row); return k==='si'?'Fact. Minecore: Sí':k==='no'?'Fact. Minecore: No':'Fact. Minecore: s/d'; }
+
 function renderNuevaEntrega(c){
   cajaReqDone('entrega');
   const us=[...allUsers.filter(u=>(u.activo==='SI'||(u.activo===undefined))&&(u.rol||'').toLowerCase()==='chofer'),
@@ -1807,6 +1939,7 @@ function renderNuevaEntrega(c){
     <div class="field-group"><label class="field-label">Forma</label>
       <select class="field-sel" id="e-forma"><option value="Transferencia">🏦 Transferencia</option><option value="Efectivo">💵 Efectivo</option><option value="Cheque">📄 Cheque</option><option value="Tarjeta de crédito">💳 Tarjeta de crédito</option></select></div>
     <div class="field-group"><label class="field-label">Descripción</label><input class="field-input" id="e-desc" placeholder="Ej: Anticipo caja chica junio"></div>
+    ${cajaFacCampoHtml('e')}
     <label class="field-label">Foto del comprobante (opcional)</label>
     <div class="photo-zone" onclick="document.getElementById('e-foto').click()">
       <input type="file" id="e-foto" accept="image/*" onclick="event.stopPropagation()" onchange="handleFoto(this,'e-prev','e-stat','e-url')">
@@ -1824,6 +1957,7 @@ function vNuevaEntrega(c){ if(!puedeInteractuar()||!esAdminCaja()){ c.innerHTML=
 async function enviarEntrega(){
   const monto=parseFloat(document.getElementById('e-monto').value);
   if(!monto||monto<=0){toast('Ingresa el monto');return;}
+  const facE=cajaFacExigir('e'); if(facE===null) return; /* b789 MD-79 */
   // If a photo was selected but not yet uploaded, block submission
   const fotoUrl=document.getElementById('e-url').value;
   if(!cajaFotoListaParaEnviar('e-url','e')) return;
@@ -1836,7 +1970,7 @@ async function enviarEntrega(){
   if(_cajaInflight.entrega) return;
   _cajaInflight.entrega=true;
   const btn=document.getElementById('btn-e');if(btn){btn.textContent='Guardando...';btn.disabled=true;}
-  const payload={action:'crearEntrega',admin:session.usuario,usuarioDestino:document.getElementById('e-dest').value||CAJA_DEST_DEFAULT,monto,forma:document.getElementById('e-forma').value,descripcion:(excMotivoE?'[SIN COMPROBANTE: '+excMotivoE+'] ':'')+(document.getElementById('e-desc').value||'Sin descripción'),fotoUrl:document.getElementById('e-url').value||'',clientReqId:cajaReqId('entrega')};
+  const payload={action:'crearEntrega',admin:session.usuario,usuarioDestino:document.getElementById('e-dest').value||CAJA_DEST_DEFAULT,monto,forma:document.getElementById('e-forma').value,descripcion:(excMotivoE?'[SIN COMPROBANTE: '+excMotivoE+'] ':'')+(document.getElementById('e-desc').value||'Sin descripción'),fotoUrl:document.getElementById('e-url').value||'',facturaMinecore:facE,fm_req:true,clientReqId:cajaReqId('entrega')};
   const t0=Date.now();
   let ok=false, err='';
   try{
@@ -1852,7 +1986,7 @@ async function enviarEntrega(){
   }catch(e){ err='Error de conexión'; }
   _cajaInflight.entrega=false;
   if(ok){
-    cajaReqDone('entrega'); delete _cajaFoto['e-url'];
+    cajaReqDone('entrega'); delete _cajaFoto['e-url']; cajaFacReset('e');
     toast('✓ Entrega registrada');
     try{ const m=document.getElementById('e-monto'); if(m) m.value=''; const d=document.getElementById('e-desc'); if(d) d.value=''; cajaResetDestDefault(); }catch(eR){}
     try{setView('balance');}catch(e2){cajaGoHome();}
@@ -1871,7 +2005,8 @@ async function vAprobarGastos(c){
     window._pendGastos=g;
     c.innerHTML=`<div class="page-title">Gastos por aprobar</div><div class="page-sub">${g.length} pendiente${g.length!==1?'s':''}</div>
     ${g.length?`<button onclick="aprobarTodosGastos()" style="width:100%;padding:12px;background:var(--brand);color:#fff;border:none;border-radius:var(--radius);font-size:14px;font-weight:700;cursor:pointer;margin-bottom:12px">✓ Aprobar todos</button>`:''}
-    ${g.length?g.map(x=>gastoH(x,true)).join(''):empty('Sin gastos pendientes ✓')}`;
+    ${g.length?cajaFacFiltroHtml('ag'):''}
+    ${(()=>{const gf=cajaFacFiltrar(g,cajaFacFiltroDe('ag'));return gf.length?gf.map(x=>gastoH(x,true)).join(''):empty(g.length?'Sin gastos con este filtro':'Sin gastos pendientes ✓');})()}`;
   }catch(e){c.innerHTML=errMsg();}
 }
 async function aprobarTodosGastos(){
@@ -1941,10 +2076,11 @@ async function vMisGastos(c){
     <div class="tab" onclick="filtG(this,'Pendiente')">Pendientes</div>
     <div class="tab" onclick="filtG(this,'Aprobado')">Aprobados</div>
   </div>
-  <div id="gas-list">${g.length?g.map(x=>gastoH(x,false)).join(''):empty('Sin gastos registrados')}</div>`;
+  ${cajaFacFiltroHtml('mg')}
+  <div id="gas-list">${(()=>{const gf=cajaFacFiltrar(g,cajaFacFiltroDe('mg'));return gf.length?gf.map(x=>gastoH(x,false)).join(''):empty('Sin gastos registrados');})()}</div>`;
   }catch(e){c.innerHTML=errMsg();}
 }
-function filtG(el,est){ document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));el.classList.add('active');const f=est?(window._misGas||[]).filter(g=>g['Estado']===est):(window._misGas||[]);document.getElementById('gas-list').innerHTML=f.length?f.map(x=>gastoH(x,false)).join(''):empty('Sin gastos'); }
+function filtG(el,est){ document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));el.classList.add('active');const f=cajaFacFiltrar(est?(window._misGas||[]).filter(g=>g['Estado']===est):(window._misGas||[]),cajaFacFiltroDe('mg')); /* b789 MD-79 */document.getElementById('gas-list').innerHTML=f.length?f.map(x=>gastoH(x,false)).join(''):empty('Sin gastos'); }
 
 function vNuevoGasto(c){
   if(!puedeInteractuar()){ c.innerHTML=roMsg('registrar gastos'); return; }
@@ -1955,6 +2091,7 @@ function vNuevoGasto(c){
     <div class="field-group"><label class="field-label">Categoría</label>
       <select class="field-sel" id="g-cat"><option value="Alimentación">🍽 Alimentación</option><option value="Combustible">⛽ Combustible</option><option value="Materiales">🔧 Materiales</option><option value="Transporte">🚌 Transporte</option><option value="Otros">📦 Otros</option></select></div>
     <div class="field-group"><label class="field-label">Descripción</label><input class="field-input" id="g-desc" placeholder="Ej: Almuerzo en cliente norte"></div>
+    ${cajaFacCampoHtml('g')}
     <label class="field-label">Foto de la factura</label>
     <div class="photo-zone" onclick="document.getElementById('g-foto').click()">
       <input type="file" id="g-foto" accept="image/*" onclick="event.stopPropagation()" onchange="handleFoto(this,'g-prev','g-stat','g-url')">
@@ -1970,6 +2107,7 @@ function vNuevoGasto(c){
 async function enviarGasto(){
   const monto=parseFloat(document.getElementById('g-monto').value);
   if(!monto||monto<=0){toast('Ingresa el monto');return;}
+  const facG=cajaFacExigir('g'); if(facG===null) return; /* b789 MD-79 */
   // If a photo was selected but not yet uploaded, block submission
   const fotoUrl=document.getElementById('g-url').value;
   if(!cajaFotoListaParaEnviar('g-url','g')) return;
@@ -1982,7 +2120,7 @@ async function enviarGasto(){
   if(_cajaInflight.gasto) return;
   _cajaInflight.gasto=true;
   const btn=document.getElementById('btn-g');btn.textContent='Enviando...';btn.disabled=true;
-  const gPayload={action:'crearGasto',usuario:session.usuario,monto,categoria:document.getElementById('g-cat').value,descripcion:(excMotivo?'[SIN RESPALDO: '+excMotivo+'] ':'')+(document.getElementById('g-desc').value||'Sin descripción'),fotoUrl:document.getElementById('g-url').value||'',clientReqId:cajaReqId('gasto')};
+  const gPayload={action:'crearGasto',usuario:session.usuario,monto,categoria:document.getElementById('g-cat').value,descripcion:(excMotivo?'[SIN RESPALDO: '+excMotivo+'] ':'')+(document.getElementById('g-desc').value||'Sin descripción'),fotoUrl:document.getElementById('g-url').value||'',facturaMinecore:facG,fm_req:true,clientReqId:cajaReqId('gasto')};
   const t0=Date.now();
   let r=null;
   try{r=await api(gPayload);}catch(e){r={ok:false,_transport:true,error:'Error de conexión'};}
@@ -1992,7 +2130,7 @@ async function enviarGasto(){
   }
   _cajaInflight.gasto=false;
   btn.textContent='Enviar para aprobación';btn.disabled=false;
-  if(r&&r.ok){ cajaReqDone('gasto'); delete _cajaFoto['g-url']; }
+  if(r&&r.ok){ cajaReqDone('gasto'); delete _cajaFoto['g-url']; cajaFacReset('g'); }
   if(r&&r.ok){
     toast('✓ Gasto enviado');
     try{setView(session.rol==='admin'?'aprobar-gastos':'mis-gastos');}catch(e){cajaGoHome();}
@@ -2023,6 +2161,7 @@ function entregasH(ent, canDelete){
     <div class="caja-meta">Para: <strong>${e['Usuario Destino']}</strong> · ${e['Forma de Entrega']||e['Forma']||''} · ${fd((e['Fecha']||'').split(' ')[0])}</div>
     ${fotoOk?`<a href="${fotoUrl}" target="_blank" class="caja-link" style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:6px 12px;background:var(--gold-light);border-radius:20px;font-size:12px;font-weight:600;color:var(--gold);text-decoration:none">📎 Ver comprobante →</a>`
     :'<div style="font-size:11px;color:var(--text3);margin-top:4px">Sin comprobante adjunto</div>'}
+    ${cajaFacBadgeHtml('entrega', e)}
     ${del}
   </div>`;
   }).join('');
@@ -2041,6 +2180,7 @@ function gastoH(g,isAdmin,canDelete){
     <div class="caja-meta">${g['Categoría']||g['Categoria']||''} · ${g['Usuario']} · ${fd((g['Fecha']||'').split(' ')[0])}</div>
     ${fotoOk?`<a href="${fotoUrl}" target="_blank" class="caja-link" style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:6px 12px;background:var(--brand-light);border-radius:20px;font-size:12px;font-weight:600;color:var(--brand-dark);text-decoration:none">📎 Ver factura →</a>`
     :'<div style="font-size:11px;color:var(--text3);margin-top:4px">Sin foto adjunta</div>'}
+    ${cajaFacBadgeHtml('gasto', g)}
     ${acc}${del}</div>`;
 }
 async function aprG(id){try{const r=await api({action:'aprobarGasto',id,admin:session.usuario});if(cajaToastApi(r,'✓ Aprobado'))setView('aprobar-gastos');}catch(e){toast('Error de conexión');}}
@@ -2597,7 +2737,7 @@ async function descargarCajaPDF(fiArg,ffArg){
       doc.setTextColor(100,100,100);
       doc.text(fd(((e['Fecha']||'').toString()).split(' ')[0]),14,y);
       doc.setTextColor(30,30,30);
-      doc.text(_pdfSafe((e['Admin']||'')+' > '+(e['Usuario Destino']||'')+' \u00B7 '+(e['Forma']||'')),36,y);
+      doc.text(_pdfSafe((e['Admin']||'')+' > '+(e['Usuario Destino']||'')+' \u00B7 '+(e['Forma']||'')+' \u00B7 '+cajaFacPdfTxt(e)),36,y);
       doc.text('$'+m.toFixed(2),196,y,{align:'right'});
       y+=5;
     });
@@ -2616,7 +2756,7 @@ async function descargarCajaPDF(fiArg,ffArg){
       const est=g['Estado']||'Pendiente';
       if(est==='Aprobado')tA+=m; if(est==='Pendiente')tP+=m;
       const desc=_pdfSafe(String(g['Descripcion']||g['Descripción']||''));
-      const lines=doc.splitTextToSize((g['Usuario']||'')+' \u00B7 '+desc,88);
+      const lines=doc.splitTextToSize((g['Usuario']||'')+' \u00B7 '+desc+' \u00B7 '+cajaFacPdfTxt(g),88);
       const needH=lines.length*4.3+1.6;
       if(y+needH>276){doc.addPage();y=16;}
       doc.setTextColor(100,100,100);
@@ -2631,6 +2771,25 @@ async function descargarCajaPDF(fiArg,ffArg){
     doc.setFont(undefined,'bold');doc.setFontSize(9);
     doc.text('Inicial $'+saldoIni.toFixed(2)+'  +  entró $'+tE.toFixed(2)+'  −  salió $'+tA.toFixed(2)+(tP>0?'   (pendiente $'+tP.toFixed(2)+')':''),14,y);
     doc.text('SALDO FINAL: $'+(Math.round((saldoIni+tE-tA)*100)/100).toFixed(2),196,y,{align:'right'});
+    /* b789 MD-79: resumen para contabilidad por factura a nombre de Minecore */
+    {
+      const R=cajaFacResumen(ent,gas);
+      y+=10; if(y>240){doc.addPage();y=16;}
+      doc.setFontSize(11);doc.setFont(undefined,'bold');doc.setTextColor(30,30,30);
+      doc.text('Factura a nombre de Minecore',14,y);y=_pdfLinea(doc,y+3);
+      doc.setFontSize(8);
+      doc.text('Entregas',120,y,{align:'right'});doc.text('Gastos',170,y,{align:'right'});y+=5;
+      [['si','Con factura Minecore'],['no','Sin factura Minecore'],['sd','Sin definir']].forEach(function(o){
+        doc.setFont(undefined,'normal');
+        doc.text(o[1],14,y);
+        doc.text(R.entregas[o[0]].n+' \u00B7 $'+R.entregas[o[0]].m.toFixed(2),120,y,{align:'right'});
+        doc.text(R.gastos[o[0]].n+' \u00B7 $'+R.gastos[o[0]].m.toFixed(2),170,y,{align:'right'});
+        y+=5;
+      });
+      doc.setFontSize(7);doc.setTextColor(100,100,100);
+      doc.text('Gastos rechazados no incluidos. «Sin definir» = movimientos anteriores sin marcar.',14,y);y+=4;
+      doc.setTextColor(30,30,30);
+    }
     // Sección aparte: gastos rechazados (no cuentan en totales)
     if(gasRech.length){
       y+=10;if(y>268){doc.addPage();y=16;}
@@ -2643,7 +2802,7 @@ async function descargarCajaPDF(fiArg,ffArg){
       gasRech.forEach(g=>{
         const m=parseFloat(g['Monto ($)']||0);
         const desc=_pdfSafe(String(g['Descripcion']||g['Descripción']||''));
-        const lines=doc.splitTextToSize((g['Usuario']||'')+' \u00B7 '+desc,88);
+        const lines=doc.splitTextToSize((g['Usuario']||'')+' \u00B7 '+desc+' \u00B7 '+cajaFacPdfTxt(g),88);
         const needH=lines.length*4.3+1.6;
         if(y+needH>276){doc.addPage();y=16;}
         doc.setTextColor(100,100,100);
@@ -2723,7 +2882,8 @@ function renderHistCaja(c){
   const pdfFn="descargarCajaPDF(document.getElementById('caj-fi').value,document.getElementById('caj-ff').value)";
   c.innerHTML=`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><div class="page-title">Historial Caja</div><button type="button" onclick="${pdfFn}" style="padding:8px 14px;background:#161926;color:#E8FF00;border:none;border-radius:10px;font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0">↓ Generar PDF</button></div>
   ${filtroPeriodoHtml('caj',filtro,fi,ff)}
-  <div class="page-sub">Elige Desde y Hasta (o un período) y genera el PDF. Abajo, las carpetas de cada corte.</div><div id="hc-list"></div>`;
+  <div class="page-sub">Elige Desde y Hasta (o un período) y genera el PDF. Abajo, las carpetas de cada corte.</div>
+  ${cajaFacFiltroHtml('hc')}<div id="hc-list"></div>`;
   const list=document.getElementById('hc-list');
   const all=ent.concat(gas);
   const d1=new Date(fi+'T00:00:00'), d2=new Date(ff+'T23:59:59');
@@ -2733,14 +2893,15 @@ function renderHistCaja(c){
   const tGR=Math.round(gR.filter(x=>x['Estado']==='Aprobado').reduce((s,x)=>s+parseFloat(x['Monto ($)']||0),0)*100)/100;
   const iniR=filtro==='todo'?0:saldoAnterior(fi);
   const finR=Math.round((iniR+tER-tGR)*100)/100;
-  const extraC='<div class="rango-sub">Inicial $'+iniR.toFixed(2)+' · Entró $'+tER.toFixed(2)+' · Salió $'+tGR.toFixed(2)+' · Final $'+finR.toFixed(2)+'</div>';
+  const extraC='<div class="rango-sub">Inicial $'+iniR.toFixed(2)+' · Entró $'+tER.toFixed(2)+' · Salió $'+tGR.toFixed(2)+' · Final $'+finR.toFixed(2)+'</div>'+cajaFacResumenHtml(eR,gR,'Rango elegido · factura a nombre de Minecore (para contabilidad)');
+  const facF=cajaFacFiltroDe('hc'); /* b789 MD-79 */
   const pdfFnList="descargarCajaPDF(document.getElementById('caj-fi').value,document.getElementById('caj-ff').value)";
   const card=rangoElegidoHtml(filtro,fi,ff,extraC,pdfFnList);
   if(!all.length){list.innerHTML=card+empty('Sin movimientos');return;}
   const periodos=listaPeriodos(all,getD);
   list.innerHTML=card+periodos.map((p,i)=>{
-    const e=ent.filter(x=>{const d=getD(x);return d&&d>=p.d1&&d<=p.d2;});
-    const g=gas.filter(x=>{const d=getD(x);return d&&d>=p.d1&&d<=p.d2;});
+    const e=cajaFacFiltrar(ent.filter(x=>{const d=getD(x);return d&&d>=p.d1&&d<=p.d2;}),facF);
+    const g=cajaFacFiltrar(gas.filter(x=>{const d=getD(x);return d&&d>=p.d1&&d<=p.d2;}),facF);
     if(!e.length&&!g.length)return '';
     const tE=Math.round(e.reduce((s,x)=>s+parseFloat(x['Monto ($)']||0),0)*100)/100;
     const tG=Math.round(g.filter(x=>x['Estado']==='Aprobado').reduce((s,x)=>s+parseFloat(x['Monto ($)']||0),0)*100)/100;
@@ -2979,6 +3140,10 @@ function _pdfSafe(s){
   try{ if(typeof vNuevaEntrega==='function'){ pub.vNuevaEntrega=vNuevaEntrega; if('vNuevaEntrega'!=='openMod'&&'vNuevaEntrega'!=='goHome') global.vNuevaEntrega=vNuevaEntrega; } }catch(e){}
   try{ if(typeof vNuevoGasto==='function'){ pub.vNuevoGasto=vNuevoGasto; if('vNuevoGasto'!=='openMod'&&'vNuevoGasto'!=='goHome') global.vNuevoGasto=vNuevoGasto; } }catch(e){}
   global.cajaFotoReintentar = cajaFotoReintentar; pub.cajaFotoReintentar = cajaFotoReintentar;
+  global.cajaFacPick = cajaFacPick; pub.cajaFacPick = cajaFacPick;
+  global.cajaFacEditar = cajaFacEditar; pub.cajaFacEditar = cajaFacEditar;
+  global.cajaFacGuardar = cajaFacGuardar; pub.cajaFacGuardar = cajaFacGuardar;
+  global.cajaFacSetFiltro = cajaFacSetFiltro; pub.cajaFacSetFiltro = cajaFacSetFiltro;
   global.Caja = pub;
   global.cajaOpenMod = cajaOpenMod;
   global.cajaGoHome = cajaGoHome;
