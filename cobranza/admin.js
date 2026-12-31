@@ -69,11 +69,33 @@ var MCEsc=(function(){
       pintarPreview();var slot=document.getElementById('mc-esc-frame');if(slot){var fr=document.createElement('iframe');fr.setAttribute('sandbox','');fr.setAttribute('referrerpolicy','no-referrer');fr.title='Vista previa del mensaje';fr.srcdoc=String(r.html||'');slot.appendChild(fr);}});
   }
   function dryOn(){var e=document.getElementById('mc-esc-dry');return !e||e.checked;}
+  function dm(n){var x=Number(n)||0;var p=x.toFixed(2).split('.');return '$'+p[0].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+p[1];}
+  function df(s){var m=String(s||'').slice(0,10).match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?m[3]+'/'+m[2]+'/'+m[1]:String(s||'—');}
+  function dh(s){try{return new Date(s).toLocaleString('es-EC',{timeZone:'America/Guayaquil',hour12:false})+' (hora de Ecuador)';}catch(e){return String(s||'');}}
+  function planTramosHtml(s){var t=s.tabla;if(typeof t==='string'){try{t=JSON.parse(t);}catch(e){return '';}}if(!t||t.modelo!=='tramos')return '';
+    var x='<div style="margin:8px 0;overflow-x:auto"><div><b>Entrada: '+dm(t.filas[0].capital)+' ('+esc(t.entrada_pct)+'%)</b> · '+esc(t.dias_atraso)+' días de atraso</div><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px;table-layout:fixed"><thead><tr><th style="text-align:left">Pago</th><th style="text-align:left">Fecha</th><th style="text-align:right">Capital</th><th style="text-align:right">Interés</th><th style="text-align:right">Total</th></tr></thead><tbody>'+
+      (t.filas||[]).map(function(f){return '<tr><td>'+(f.tipo==='entrada'?'Entrada':'Cuota '+esc(f.n))+'</td><td>'+esc(df(f.fecha))+'</td><td style="text-align:right">'+dm(f.capital)+'</td><td style="text-align:right">'+dm(f.interes)+'</td><td style="text-align:right"><b>'+dm(f.monto)+'</b></td></tr>';}).join('')+
+      '</tbody></table><div>Capital: '+dm(t.total_capital)+' · <b>Total interés: '+dm(t.total_interes)+'</b> · <b>Total a pagar: '+dm(t.total_a_pagar)+'</b></div></div>';
+    var A=t.aceptacion;
+    if(A){x+='<div style="margin:8px 0"><b>Aceptación electrónica</b><div>Términos y condiciones: '+(A.acepto_terminos?'Sí':'No')+' · Intereses por mora: '+(A.acepto_intereses?'Sí':'No')+'</div>'+
+      '<div>'+esc(A.nombre)+' · Cédula/RUC '+esc(A.identificacion)+' · '+esc(A.cargo)+'</div>'+
+      '<div class="cbz-muted" style="overflow-wrap:anywhere">'+esc(dh(A.fecha_hora))+' · IP '+esc(A.ip||'—')+'<br>Navegador: '+esc(A.user_agent||'—')+'<br>Versión '+esc(A.terminos_version)+'<br>SHA-256: '+esc(A.terminos_sha256)+'</div>'+
+      '<details style="margin-top:6px"><summary class="cbz-muted" style="cursor:pointer">Términos y condiciones aceptados</summary><div class="cbz-muted" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px">'+esc(A.terminos_texto)+'</div><div class="cbz-muted" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px"><b>Aceptación de intereses:</b> '+esc(A.intereses_texto)+'</div></details>'+
+      '<button type="button" class="cbz-btn-sec" style="margin-top:8px" data-act="acta-plan" data-id="'+esc(s.id)+'">Ver acta con aceptación</button></div>';}
+    else x+='<div class="cbz-muted">Sin evidencia de aceptación.</div>';
+    return x;}
+  function actaPlan(id){var s=sols.filter(function(x){return String(x.id)===String(id);})[0];if(!s)return;var t=s.tabla;if(typeof t==='string'){try{t=JSON.parse(t);}catch(e){return;}}
+    if(typeof MCActaPdf!=='function'){alert('No se pudo abrir el generador de actas.');return;}
+    var w=window.open('','_blank'),A=t.aceptacion||{};
+    MCActaPdf({cliente:s.cliente,monto:t.saldo,meses:t.cuotas,tasa:t.tasa_anual,firmante:'esteban',repNombre:A.nombre,repCedula:A.identificacion,repEmail:A.email||s.contacto_email||'',planTramos:t}).then(function(o){
+      var url=URL.createObjectURL(o.blob);if(w)w.location=url;else window.open(url,'_blank');
+    }).catch(function(e){if(w)w.close();alert('Error generando el acta: '+(e&&e.message||e));});}
   function pintarPend(){var h=(pendMsg?'<div class="ok">'+esc(pendMsg)+'</div>':'')+'<div class="cbz-card"><label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="mc-esc-dry" checked> No enviar correo (prueba)</label><div class="cbz-muted" style="font-size:12px">Desmarca la casilla solo si quieres que el correo salga de verdad.</div></div>';
     if(!sols.length)h+='<div class="cbz-muted">No hay solicitudes pendientes.</div>';
     sols.forEach(function(s){var id=s.id;h+='<div class="cbz-card" id="mc-esc-sol-'+esc(id)+'"'+(String(foco)===String(id)?' style="border-color:#E8FF00"':'')+'><b>'+esc(s.cliente||s.de||('Solicitud '+id))+'</b><div class="cbz-muted" style="font-size:12px">'+esc(s.tipo||'')+(s.estado?' · '+esc(s.estado):'')+(s.at?' · '+esc(s.at):'')+'</div>';
       if(s.fecha_pago)h+='<div>Fecha de pago: '+esc(String(s.fecha_pago).slice(0,10))+'</div>';
       if(s.cuotas)h+='<div>Cuotas: '+esc(s.cuotas)+(s.primera_cuota!=null?' · primera '+esc(s.primera_cuota):'')+(s.tasa!=null?' · tasa '+esc(s.tasa)+'%':'')+'</div>';
+      h+=planTramosHtml(s);
       if(s.asunto)h+='<div><b>'+esc(s.asunto)+'</b></div>';
       if(s.respuesta_texto)h+='<div class="cbz-muted" style="white-space:pre-wrap">'+esc(s.respuesta_texto)+'</div>';
       if(s.correos)h+='<div class="cbz-muted">'+esc(typeof s.correos==='string'?s.correos:JSON.stringify(s.correos))+'</div>';
@@ -112,7 +134,7 @@ var MCEsc=(function(){
       tokBox='<div class="ok">Cópialo ahora. No se vuelve a mostrar.</div>'+fila('Token',r.token)+fila('Fecha de pago',r.url_fecha)+fila('Plan de pagos',r.url_plan)+'<div class="cbz-muted">Id '+esc(r.id||'')+' · vence '+esc(r.expira||'')+'</div>';pintarTok();});}
   function revocarTok(){var id=String((document.getElementById('mc-esc-tkid')||{}).value||'').trim(),m=document.getElementById('mc-esc-tkm');if(!id){if(m)m.innerHTML='<div class="err">Falta el id.</div>';return;}
     api('adm_token_revocar',{id:id}).then(function(r){if(m)m.innerHTML=!r||r.ok===false?'<div class="err">'+esc(err(r))+'</div>':'<div class="ok">Enlace revocado.</div>';});}
-  function accion(act,b){if(act==='preview')return doPreview();if(act==='aprobar'||act==='rechazar')return decidir(b.getAttribute('data-id'),act==='aprobar'?'aprobar':'rechazar',false);if(act==='contra')return decidir(b.getAttribute('data-id'),'aprobar',true);
+  function accion(act,b){if(act==='acta-plan')return actaPlan(b.getAttribute('data-id'));if(act==='preview')return doPreview();if(act==='aprobar'||act==='rechazar')return decidir(b.getAttribute('data-id'),act==='aprobar'?'aprobar':'rechazar',false);if(act==='contra')return decidir(b.getAttribute('data-id'),'aprobar',true);
     if(act==='p10list')return p10('listar');if(act==='p10ok')return p10('aprobar');if(act==='p10no')return p10('revocar');
     if(act==='tknew')return crearTok();if(act==='tkrev')return revocarTok();if(act==='copy')return copiar(b.getAttribute('data-copy')||'',b);}
   function pintar(){if(tab==='config')return cfg?pintarConfig():cargarConfig();if(tab==='preview')return pintarPreview();if(tab==='pendientes')return cargarPend();if(tab==='paso10')return pintarP10();return pintarTok();}

@@ -38,8 +38,8 @@ mb = re.search(r"var MC_BUILD='(\d+)'", INDEX)
 # REGLA PERMANENTE: las pruebas de regresión aceptan builds posteriores y exigen que el portal y el service worker coincidan.
 assert mb and int(mb.group(1)) >= 782, mb.group(0) if mb else "sin MC_BUILD"
 assert ("var SWV='b" + mb.group(1) + "'") in SW, "SWV no coincide con MC_BUILD"
-assert "cobranza/admin.js?v=782" in INDEX
-assert "cobranza/publico.js?v=782" in PAGE404
+assert re.search(r"cobranza/admin\.js\?v=(\d+)", INDEX) and int(re.search(r"cobranza/admin\.js\?v=(\d+)", INDEX).group(1)) >= 782
+assert re.search(r"cobranza/publico\.js\?v=(\d+)", PAGE404) and int(re.search(r"cobranza/publico\.js\?v=(\d+)", PAGE404).group(1)) >= 782
 assert "/cobranza/" in PAGE404
 assert "adm_" not in PUB
 assert "token_get" in PUB and "token_fecha" in PUB and "token_plan_preview" in PUB and "token_plan" in PUB

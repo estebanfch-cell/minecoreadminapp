@@ -73,4 +73,6 @@ echo "== b784 MD-71: Cobranza con columnas alineadas y Acciones en la misma fila
 timeout 120 python3 tests/cobranza_columnas_b784.py
 echo "== MD-76: paquete anticipado a contabilidad antes de la recepción =="
 timeout 30 node tests/paquete-anticipado-md76.mjs
+echo "== MD-78: plan de pagos por tramos, tasas mensuales y aceptación =="
+timeout 60 deno run -A --no-check tests/edge/cobranza-api/test_plan.ts
 echo "OK pre-publish-checks"
