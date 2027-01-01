@@ -75,4 +75,6 @@ echo "== MD-76: paquete anticipado a contabilidad antes de la recepción =="
 timeout 30 node tests/paquete-anticipado-md76.mjs
 echo "== MD-78: plan de pagos por tramos, tasas mensuales y aceptación =="
 timeout 60 deno run -A --no-check tests/edge/cobranza-api/test_plan.ts
+echo "== MD-80: numeración anual de costeos =="
+timeout 30 node tests/costeo-codigo-anual-md80.mjs
 echo "OK pre-publish-checks"

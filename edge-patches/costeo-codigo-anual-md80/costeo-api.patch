@@ -1,0 +1,74 @@
+--- a/index.ts
++++ b/index.ts
+@@ -3628,15 +3628,19 @@
+   }; /* r546: solo lectura */ 
+   if (op === "costeo_new") {
+     const cfg = await cfgDef(sql);
+-    const y = new Date(Date.now() - 5 * 3600e3).getUTCFullYear();
++    const y = anioCosteoEcuador();
++    const prefijoNuevo = prefijoCosteo(y);
+     let codigo = String(b.codigo || "").trim().toUpperCase();
+     if (!codigo && b.prueba) throw new Error("Un costeo de prueba necesita código explícito (no usa el contador)");
+     if (!codigo) {
+-      await sql`insert into app.contadores(clave,ultimo,descripcion) values (${"import_" + y},0,${"Importaciones MCOR-02.3.5.N del año " + y}) on conflict do nothing`;
+-      codigo = await siguienteCodigo(sql);
++      await sql`insert into app.contadores(clave,ultimo,descripcion) values (${"import_" + y},0,${"Importaciones " + prefijoNuevo + "N del año " + y}) on conflict do nothing`;
++      codigo = await siguienteCodigo(sql, y);
+       await sql`update app.contadores set ultimo=greatest(ultimo,${Number(codigo.split(".").pop())}), updated_at=now(), updated_by=${actor1} where clave=${"import_" + y}`;
+     }
+-    if (!/^MCOR-02\.3\.5\.\d+(-PRUEBA\d*)?$/.test(codigo)) throw new Error("Código debe ser MCOR-02.3.5.N");
++    /* Un portal anterior en caché puede generar el código de prueba con la serie del año anterior: se pasa a la serie actual. */
++    const pruebaAnterior = b.prueba ? codigo.match(/^MCOR-02\.3\.[1-9]\d*\.0(-PRUEBA\d*)$/) : null;
++    if (pruebaAnterior) codigo = prefijoNuevo + "0" + pruebaAnterior[1];
++    if (!(codigo.startsWith(prefijoNuevo) && /^\d+(-PRUEBA\d*)?$/.test(codigo.slice(prefijoNuevo.length)))) throw new Error("Código debe ser " + prefijoNuevo + "N");
+     const [i] = await sql`insert into app.costeo_imports(codigo,comision,isd_rate,isd_base,iva_rate,created_by,prueba) values (${codigo},${cfg.comision},${cfg.isd_rate},${cfg.isd_base},${cfg.iva_rate},${actor1},${!!b.prueba}) returning id, codigo`;
+     costeoCtx().PRUEBA = !!b.prueba;
+     /* v29 new */ await sql`alter table app.costeo_imports add column if not exists vendor_ids uuid[]`;
+@@ -4489,7 +4493,7 @@
+       "reabierto"
+     ].includes(imp.estado)) throw new Error("Ya recibido: no se anula");
+     await sql`update app.costeo_imports set estado='anulado' where id=${imp.id}`;
+-    /* r546 regla: un costeo que nunca tuvo líneas no consume número → al anularlo se libera (código con sufijo) */ if (!imp.prueba && /^MCOR-02\.3\.5\.\d+$/.test(imp.codigo) && !(await sql`select 1 from app.costeo_lines where import_id=${imp.id} limit 1`).length && !(await sql`select 1 from app.costeo_audit where import_id=${imp.id} and accion='crear' and coalesce((detalle->>'lineas')::int,0)>0 limit 1`).length) {
++    /* r546 regla: un costeo que nunca tuvo líneas no consume número → al anularlo se libera (código con sufijo) */ if (!imp.prueba && /^MCOR-02\.3\.[1-9]\d*\.\d+$/.test(imp.codigo) && !(await sql`select 1 from app.costeo_lines where import_id=${imp.id} limit 1`).length && !(await sql`select 1 from app.costeo_audit where import_id=${imp.id} and accion='crear' and coalesce((detalle->>'lineas')::int,0)>0 limit 1`).length) {
+       const nc = imp.codigo + "-ANULADO-" + String(imp.id).slice(0, 8);
+       await sql`update app.costeo_imports set codigo=${nc} where id=${imp.id}`;
+       await sql`update app.avisos set ref=${nc} where tipo='costeo' and ref=${imp.codigo}`.catch(()=>{});
+@@ -6043,10 +6047,25 @@
+     });
+   }
+ });
+-/* r546 regla permanente: consecutivo MCOR-02.3.5.N = menor N libre por encima del último costeo activo (no anulado, no prueba); los anulados que conservan su código siguen ocupando su número */ async function siguienteCodigo(sql) {
+-  const R = await sql`select codigo, estado from app.costeo_imports where codigo ~ '^MCOR-02\.3\.5\.[0-9]+$' and not coalesce(prueba,false)`;
+-  const usados = new Set(R.map((r)=>Number(r.codigo.split(".").pop())));
+-  let n = Math.max(0, ...R.filter((r)=>r.estado !== "anulado").map((r)=>Number(r.codigo.split(".").pop()))) + 1;
++/* MD-80 regla permanente EFCH 2026-12-31: MCOR-02.3.(año-2021).N; N vuelve a 1 cada año calendario en Ecuador.
++   2026 = 02.3.5, 2027 = 02.3.6, 2028 = 02.3.7. Los lotes MCOR-06 siguen siendo correlativos globales.
++   r546: consecutivo = menor N libre por encima del último costeo activo (no anulado, no prueba) de ese año; los anulados que conservan su código siguen ocupando su número. */
++function anioCosteoEcuador(fecha = new Date()) {
++  return Number(new Intl.DateTimeFormat("en-US", {
++    timeZone: "America/Guayaquil",
++    year: "numeric"
++  }).format(fecha));
++}
++function prefijoCosteo(y = anioCosteoEcuador()) {
++  return "MCOR-02.3." + (y - 2021) + ".";
++}
++async function siguienteCodigo(sql, y = anioCosteoEcuador()) {
++  const prefijo = prefijoCosteo(y);
++  const patron = "MCOR-02.3." + (y - 2021) + ".%";
++  const R = await sql`select codigo, estado from app.costeo_imports where codigo like ${patron} and not coalesce(prueba,false)`;
++  const nums = R.filter((r)=>typeof r.codigo === "string" && r.codigo.startsWith(prefijo) && /^[0-9]+$/.test(r.codigo.slice(prefijo.length)));
++  const usados = new Set(nums.map((r)=>Number(r.codigo.slice(prefijo.length))));
++  let n = Math.max(0, ...nums.filter((r)=>r.estado !== "anulado").map((r)=>Number(r.codigo.slice(prefijo.length)))) + 1;
+   while(usados.has(n))n++;
+-  return "MCOR-02.3.5." + n;
++  return prefijo + n;
+ }
+--- a/excel.ts
++++ b/excel.ts
+@@ -1,4 +1,4 @@
+-// excel.ts — salidas idénticas al flujo de Cote: COSTEO MCOR-02.3.5.N.xlsx (hoja «COSTEO IMPORTACION», fórmulas vivas)
++// excel.ts — salidas idénticas al flujo de Cote: COSTEO MCOR-02.3.(año-2021).N.xlsx (hoja «COSTEO IMPORTACION», fórmulas vivas)
+ // y MCOR-06.N-LOTE N.xlsx (hoja «INVENTARIO CONTA»). AK/AL = precio y margen de referencia (markup del sistema); se quitan AK–AO viejos.
+ import { LOGO_B64 } from "./logo.ts";
+ const COLS = [
